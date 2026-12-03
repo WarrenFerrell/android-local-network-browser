@@ -21,6 +21,7 @@ internal data class DnsRecord(
 internal data class DnsMessage(
     val id: Int,
     val responseCode: Int,
+    val isResponse: Boolean,
     val answers: List<DnsRecord>,
     val additionals: List<DnsRecord>,
 ) {
@@ -60,7 +61,7 @@ internal object DnsCodec {
         val answers = List(answerCount) { reader.record() }
         repeat(authorityCount) { reader.record() }
         val additionals = List(additionalCount) { reader.record() }
-        return DnsMessage(id, flags and 0x000F, answers, additionals)
+        return DnsMessage(id, flags and 0x000F, flags and 0x8000 != 0, answers, additionals)
     }
 
     fun reverseName(address: String): String {

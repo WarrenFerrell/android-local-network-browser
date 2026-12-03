@@ -3,6 +3,7 @@ package com.localwifibrowser.discovery
 import android.net.Network
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URL
 import javax.net.ssl.SSLException
@@ -20,7 +21,7 @@ class NetworkEndpointProbe(private val network: Network) : EndpointProbe {
     }
 
     private fun request(url: HttpUrl, method: String): ProbeResponse {
-        val connection = (network.openConnection(URL(url.canonical())) as HttpURLConnection).apply {
+        val connection = (network.openConnection(URL(url.canonical()), Proxy.NO_PROXY) as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 2_000
             readTimeout = 2_000
@@ -35,15 +36,7 @@ class NetworkEndpointProbe(private val network: Network) : EndpointProbe {
             if (status !in 100..599) {
                 ProbeResponse(failure = ProbeFailure.NOT_HTTP)
             } else {
-                val location = connection.getHeaderField("Location")
-                runCatching {
-                    val stream = if (status >= 400) connection.errorStream else connection.inputStream
-                    stream?.use { input ->
-                        val buffer = ByteArray(512)
-                        input.read(buffer)
-                    }
-                }
-                ProbeResponse(httpStatus = status, location = location)
+                ProbeResponse(httpStatus = status, location = connection.getHeaderField("Location"))
             }
         } catch (_: SSLException) {
             ProbeResponse(failure = ProbeFailure.TLS)

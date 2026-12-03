@@ -22,7 +22,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.seconds
 
-data class Navigation(val url: String, val token: Long, val generation: Long, val isReopen: Boolean = false) {
+data class Navigation(
+    val url: String,
+    val token: Long,
+    val generation: Long,
+    val isReopen: Boolean = false,
+    val rememberOnSuccess: Boolean = false,
+) {
     fun matches(raw: String, wifiGeneration: Long): Boolean =
         generation == wifiGeneration && HttpUrl.parse(raw)?.canonical() == url
 }
@@ -82,26 +88,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun submit(raw: String) {
         val current = session ?: return
         if (!permissionGranted) return
-        val token = ++discoveryToken
-        val expected = current.snapshot.generation
+        discoveryToken++
         discovery?.cancel()
-        val previous = ui.value.navigation
-        if (previous != null && previous.matches(raw, expected)) {
-            discoveryDescription = "Reopening a verified URL on the same Wi-Fi without a discovery probe."
-            navigate(previous.url, isReopen = true)
+        val url = HttpUrl.parse(raw)?.canonical()
+        if (url == null) {
+            discoveryDescription = "Enter an HTTP or HTTPS URL on this Wi-Fi network."
+            update(ui.value.copy(status = discoveryDescription))
+            refreshDiagnostics()
             return
         }
-        discovery = viewModelScope.launch {
-            update(ui.value.copy(status = "Checking the entered URL…", focusToken = ui.value.focusToken))
-            val backend = backend(current)
-            try {
-                val outcome = engine(current, backend).validateManual(raw)
-                if (!still(token, expected)) return@launch
-                apply(outcome)
-            } finally {
-                backend.close()
-            }
-        }
+        val isReopen = ui.value.navigation?.matches(url, current.snapshot.generation) == true
+        discoveryDescription = "Opening the entered URL through the Wi-Fi proxy without a separate probe."
+        navigate(url, isReopen = isReopen, rememberOnSuccess = true)
     }
 
     fun choose(url: String) {
@@ -135,12 +133,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun reportPageResult(token: Long, url: String, failure: String? = null) {
+    fun reportPageResult(token: Long, url: String, failure: String? = null, originalUrl: String? = null) {
         val current = ui.value
         val navigation = current.navigation ?: return
         if (navigation.token != token) return
         val opening = current.status == openingStatus(navigation.url)
         if (!opening && (failure == null || !current.status.startsWith("Opened "))) return
+        if (failure == null && navigation.rememberOnSuccess) {
+            val active = session?.snapshot
+            val committed = HttpUrl.parse(url)
+            if (active?.generation == navigation.generation && permissionGranted && committed != null &&
+                (committed.canonical() == navigation.url || HttpUrl.parse(originalUrl.orEmpty())?.canonical() == navigation.url)
+            ) {
+                active.cacheKey?.let { urls.write(it, committed.canonical()) }
+            }
+        }
         update(current.copy(status = failure ?: "Opened $url"))
     }
 
@@ -226,13 +233,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshDiagnostics()
     }
 
-    private fun navigate(url: String, isReopen: Boolean = false) {
+    private fun navigate(url: String, isReopen: Boolean = false, rememberOnSuccess: Boolean = false) {
         val generation = session?.snapshot?.generation ?: return
         navigationToken += 1
         update(
             ui.value.copy(
                 status = openingStatus(url),
-                navigation = Navigation(url, navigationToken, generation, isReopen),
+                navigation = Navigation(url, navigationToken, generation, isReopen, rememberOnSuccess),
                 choices = ui.value.choices,
             ),
         )

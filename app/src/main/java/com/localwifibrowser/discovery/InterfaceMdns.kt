@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -22,6 +23,8 @@ class InterfaceMdns(
     private val interfaceName: String?,
     private val acquireMulticastLock: () -> WifiManager.MulticastLock?,
 ) : AdvertisedServiceSource, HostResolver {
+    private val hostCache = MdnsHostCache()
+
     override suspend fun discover(): List<AdvertisedEndpoint> = io { browse() }
 
     override suspend fun resolve(host: String): List<String> = io {
@@ -72,13 +75,18 @@ class InterfaceMdns(
 
     private fun resolveHost(host: String): List<String> {
         val name = host.trim('.').lowercase()
-        return exchange(
+        hostCache.get(name)?.let { return it }
+        val queryId = Random.nextInt(1, 65534)
+        val records = exchange(
             listOf(
-                DnsCodec.query(7, name, DNS_A, false, true),
-                DnsCodec.query(8, name, DNS_AAAA, false, true),
+                DnsCodec.query(queryId, name, DNS_A, false, true),
+                DnsCodec.query(queryId + 1, name, DNS_AAAA, false, true),
             ),
             WAIT_MS,
-        ).mapNotNull { it.address }.distinct()
+            stopAfterAnswer = { it.isAddressAnswerFor(name) && it.ttl > 0 },
+            accepts = { it.id == queryId || it.id == queryId + 1 || it.id == 0 },
+        )
+        return hostCache.remember(name, records)
     }
 
     private fun reverse(address: String): List<String> {
@@ -88,7 +96,12 @@ class InterfaceMdns(
             .distinct()
     }
 
-    private fun exchange(packets: List<ByteArray>, waitMs: Long): List<DnsRecord> {
+    private fun exchange(
+        packets: List<ByteArray>,
+        waitMs: Long,
+        stopAfterAnswer: ((DnsRecord) -> Boolean)? = null,
+        accepts: (DnsMessage) -> Boolean = { true },
+    ): List<DnsRecord> {
         val nif = interfaceName?.let(NetworkInterface::getByName) ?: return emptyList()
         val socket = MulticastSocket(0)
         val lock = runCatching { acquireMulticastLock()?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
@@ -101,9 +114,12 @@ class InterfaceMdns(
             packets.forEach { packet -> socket.send(DatagramPacket(packet, packet.size, group, MDNS_PORT)) }
             val records = mutableListOf<DnsRecord>()
             val buffer = ByteArray(4096)
-            val deadline = System.nanoTime() + waitMs * 1_000_000
-            socket.soTimeout = 200
-            while (System.nanoTime() < deadline && !Thread.currentThread().isInterrupted) {
+            var deadline = System.nanoTime() + waitMs * 1_000_000
+            var gotAnswer = false
+            while (!Thread.currentThread().isInterrupted) {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) break
+                socket.soTimeout = ((remaining + 999_999) / 1_000_000).coerceAtMost(200).toInt()
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
@@ -113,7 +129,14 @@ class InterfaceMdns(
                 val parsed = runCatching {
                     DnsCodec.parse(packet.data.copyOfRange(packet.offset, packet.offset + packet.length))
                 }.getOrNull() ?: continue
-                records += parsed.allRecords
+                if (!parsed.isResponse || parsed.responseCode != 0 || !accepts(parsed)) continue
+                val answers = parsed.allRecords
+                records += answers
+                if (!gotAnswer && stopAfterAnswer != null && answers.any(stopAfterAnswer)) {
+                    // A and AAAA can arrive separately; don't wait the full browse window.
+                    gotAnswer = true
+                    deadline = minOf(deadline, System.nanoTime() + 60_000_000)
+                }
             }
             records
         } catch (_: Exception) {

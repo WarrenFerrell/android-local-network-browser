@@ -327,7 +327,7 @@ class BrowserActivity : ComponentActivity() {
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
-            if (view === webView) model.reportPageResult(loadedToken, url)
+            if (view === webView) model.reportPageResult(loadedToken, url, originalUrl = view.originalUrl)
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {

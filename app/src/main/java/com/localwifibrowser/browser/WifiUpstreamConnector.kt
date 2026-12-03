@@ -6,6 +6,7 @@ import com.localwifibrowser.net.isIpLiteral
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.UnknownHostException
 
 class WifiUpstreamConnector(
     private val network: Network,
@@ -20,7 +21,8 @@ class WifiUpstreamConnector(
         } else {
             resolve(host)
         }
-        if (addresses.isEmpty() || addresses.any { !snapshot.allows(it.hostAddress.orEmpty()) }) {
+        if (addresses.isEmpty()) throw UnknownHostException(host)
+        if (addresses.any { !snapshot.allows(it.hostAddress.orEmpty()) }) {
             throw DestinationRejectedException("$host is outside the selected Wi-Fi network")
         }
         val socket = Socket()

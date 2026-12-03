@@ -16,6 +16,9 @@ import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -81,8 +84,13 @@ class AndroidDiscoveryBackend(
     @RequiresApi(33)
     private suspend fun browseWithNsd(): List<AdvertisedEndpoint> {
         val manager = nsd ?: return emptyList()
-        return listOf("_http._tcp" to "http", "_https._tcp" to "https").flatMap { (type, scheme) ->
-            listen(manager, type).mapNotNull { service -> resolveService(manager, service)?.toEndpoint(scheme) }
+        val found = coroutineScope {
+            listOf("_http._tcp" to "http", "_https._tcp" to "https").map { (type, scheme) ->
+                async { scheme to listen(manager, type) }
+            }.awaitAll()
+        }
+        return found.flatMap { (scheme, services) ->
+            services.mapNotNull { service -> resolveService(manager, service)?.toEndpoint(scheme) }
         }
     }
 

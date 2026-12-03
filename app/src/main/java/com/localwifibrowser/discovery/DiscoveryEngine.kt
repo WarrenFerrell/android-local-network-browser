@@ -20,7 +20,6 @@ enum class DiscoveryStage {
     REVERSE,
     GATEWAY,
     DHCP,
-    MANUAL,
 }
 
 data class AdvertisedEndpoint(
@@ -115,21 +114,6 @@ class DiscoveryEngine(
         }
     }
 
-    suspend fun validateManual(raw: String): DiscoveryOutcome = guarded {
-        val url = HttpUrl.parse(raw)
-            ?: return@guarded DiscoveryOutcome.NeedsManual("Enter an HTTP or HTTPS URL on this Wi-Fi network.")
-        var reason = "The local server did not return an HTTP response."
-        val verified = validate(url, DiscoveryStage.MANUAL, depth = 0) { reason = it }
-            ?: return@guarded DiscoveryOutcome.NeedsManual(reason)
-        remember(verified.url)
-        DiscoveryOutcome.Results(listOf(verified), DiscoveryStage.MANUAL)
-    }
-
-    fun remember(url: HttpUrl) {
-        val key = snapshot.cacheKey ?: return
-        cache.write(key, url.canonical())
-    }
-
     private suspend fun verifyCache(): DiscoveryOutcome.Results? {
         val key = snapshot.cacheKey ?: return null
         return stageOrNull {
@@ -194,49 +178,30 @@ class DiscoveryEngine(
         return DiscoveryOutcome.Results(deduped, stage)
     }
 
-    private suspend fun validate(
-        url: HttpUrl,
-        stage: DiscoveryStage,
-        depth: Int,
-        onRejected: (String) -> Unit = {},
-    ): VerifiedUrl? {
-        fun reject(reason: String): VerifiedUrl? {
-            onRejected(reason)
-            return null
-        }
+    private suspend fun validate(url: HttpUrl, stage: DiscoveryStage, depth: Int): VerifiedUrl? {
         checkCurrent()
         val addresses = resolveAddresses(url.host)
-        if (addresses.isEmpty()) return reject("Couldn't find ${url.host} on this Wi-Fi network.")
-        if (!addresses.all(snapshot::allows)) {
-            return reject("The ${if (depth == 0) "address is" else "redirect goes"} outside this Wi-Fi network.")
-        }
+        if (addresses.isEmpty() || !addresses.all(snapshot::allows)) return null
         val response = try {
             probe.probe(url)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            return reject("Couldn't connect to the server on this Wi-Fi network.")
+            return null
         }
         checkCurrent()
         val status = response.httpStatus
-        if (response.failure != null || status == null || status !in 100..599) {
-            return reject(when (response.failure) {
-                ProbeFailure.TIMEOUT -> "The server did not respond in time on this Wi-Fi network."
-                ProbeFailure.TLS -> "The server's HTTPS certificate or hostname could not be verified."
-                ProbeFailure.UNREACHABLE -> "Couldn't connect to the server on this Wi-Fi network."
-                ProbeFailure.NOT_HTTP, null -> "The local server did not return an HTTP response."
-            })
-        }
+        if (response.failure != null || status == null || status !in 100..599) return null
         if (status in 300..399) {
-            if (depth >= 2) return reject("The local server redirected too many times.")
+            if (depth >= 2) return null
             val redirected = response.location?.let { HttpUrl.resolve(url, it) }
-                ?: return reject("The local server returned an invalid redirect.")
+                ?: return null
             val preserved = if (!url.hostIsLiteral && redirected.hostIsLiteral && addresses.any { sameIp(it, redirected.host) }) {
                 redirected.copy(host = url.host)
             } else {
                 redirected
             }
-            return validate(preserved, stage, depth + 1, onRejected)
+            return validate(preserved, stage, depth + 1)
         }
         return VerifiedUrl(url, addresses, stage)
     }

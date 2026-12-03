@@ -17,7 +17,7 @@ The APK is built locally and isn't included in Git. If the file is missing, foll
 
 The app looks for local web pages automatically. If it doesn't find yours, tap **Rediscover** or enter the page's address and tap **Go**.
 
-To refresh the address shown in the bar, tap **Go** again. On the same Wi-Fi, that sends a fresh page request without rerunning the discovery probe or resubmitting a form.
+Tap **Go** to open an address directly without waiting for automatic discovery. The Wi-Fi proxy still checks where it connects. Tap **Go** again to refresh without resubmitting a form. The first hostname lookup and the server's reply can still take time.
 
 To update an existing copy, replace the APK in your phone's Downloads with the new one and tap it again. Choose **Update** if prompted; you don't need to uninstall the app.
 
@@ -50,7 +50,7 @@ A probe sends a bounded HEAD and falls back to GET when that is not an HTTP resp
 
 The saved URL is stored only under a fingerprint of the network id and a real BSSID. A missing, redacted, or non-MAC BSSID disables persistence for that network. The app does not request location permission and does not use the SSID as the cache key.
 
-Each stage has a 6 second limit and the whole search has a 24 second limit. A network change invalidates in-flight results.
+Each stage has a 6 second limit and the whole search has a 24 second limit. The two Android NSD service types are browsed in parallel. Directly entered URLs skip the probe and are saved only after a page loads, when a network cache identity is available. Positive mDNS hostname answers are reused in memory for up to 30 seconds; a network change invalidates the resolver and in-flight results.
 
 ## Permissions
 
@@ -100,12 +100,13 @@ The emulator check is separate from `build.ps1`. With an API 37 emulator booted:
 
 These checks ran on this machine:
 
-- JVM tests: 33 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, `.local` ordering, gateway and DHCP fallback, configured port pairs, manual entry and errors, same-Wi-Fi reload matching, cache isolation, cancellation, redirect policy, and proxy forwarding, empty origin responses, rejection, and teardown.
+- JVM tests: 34 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, mDNS answer caching and expiry, gateway and DHCP fallback, configured port pairs, URL parsing, same-Wi-Fi reload matching, cache isolation, cancellation, redirect policy, and proxy forwarding, empty origin responses, rejection, and teardown.
 - `:app:lintDebug`.
 - API 37 emulator `Medium_Phone_API_37.0`: the `:browser` process starts, and the address bar and Rediscover control are present without a filled-in server URL. The test grants `ACCESS_LOCAL_NETWORK` before launch.
 - Signed update on the API 37 emulator: a local HTTP fixture reproduced `ERR_EMPTY_RESPONSE` on 1.0.0 and loaded successfully on 1.0.1. A fixture that really closes without replying shows HTTP 502 instead of reporting that the page opened.
 - Reload on the API 37 emulator: a fixture that only answered the first discovery probe loaded once on 1.0.1 and rejected the second **Go**. On 1.0.2 the second **Go** sent a fresh GET without repeating the HEAD probe and rendered the updated page.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.2` (code 3), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- Direct navigation on the API 37 emulator: 1.0.2 timed out at HEAD against a local test server that only answered GET. On 1.0.3 the same address opened and refreshed without a HEAD probe; an off-link address was still blocked with HTTP 403.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.3` (code 4), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

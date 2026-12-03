@@ -9,6 +9,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.URI
+import java.net.UnknownHostException
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -82,6 +83,9 @@ class LoopbackProxy(
         } catch (rejected: DestinationRejectedException) {
             events("Blocked ${request.target}: ${rejected.message}")
             writeStatus(client, 403, "Destination is outside the selected Wi-Fi network")
+        } catch (_: UnknownHostException) {
+            events("Name did not resolve on the selected Wi-Fi for ${request.target}")
+            writeStatus(client, 502, "Host name not found on the selected Wi-Fi network")
         } catch (error: IOException) {
             events("Connection failed for ${request.target}: ${error.message ?: error.javaClass.simpleName}")
             writeStatus(client, 502, "The local server could not be reached over Wi-Fi")
