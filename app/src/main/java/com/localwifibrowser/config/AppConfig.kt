@@ -5,7 +5,7 @@ import com.localwifibrowser.discovery.SchemePort
 /** App defaults and limits. Timing values use milliseconds unless indicated. */
 internal object AppConfig {
     object Browser {
-        const val RELOAD_TARGET_MS = 2_000L
+        const val RELOAD_TARGET_MS = 10_000L
         const val INITIAL_LOAD_NOTICE_MS = 10_000L
         const val DIAGNOSTIC_LOG_LIMIT = 8
         const val PROXY_ACCEPT_BACKLOG = 50
@@ -26,9 +26,9 @@ internal object AppConfig {
         const val TOTAL_TIMEOUT_MS = 24_000L
         const val MAX_REDIRECTS = 2
         val PREFERRED_PORTS = listOf(
+            SchemePort("http", 9_999),
             SchemePort("http", NetworkProtocol.Http.DEFAULT_PORT),
             SchemePort("https", NetworkProtocol.Http.DEFAULT_TLS_PORT),
-            SchemePort("http", 9_999),
         )
         const val NSD_BROWSE_MS = 2_000L
         const val NSD_RESOLVE_MS = 2_000L
