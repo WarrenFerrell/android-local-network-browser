@@ -7,6 +7,8 @@ internal object AppConfig {
     object Browser {
         const val RELOAD_TARGET_MS = 10_000L
         const val INITIAL_LOAD_NOTICE_MS = 10_000L
+        const val REPEATED_GO_SETTLE_MS = 750L
+        const val PENDING_GO_RETRY_AFTER_MS = 30_000L
         const val DIAGNOSTIC_LOG_LIMIT = 8
         const val PROXY_ACCEPT_BACKLOG = 50
         const val PROXY_MAX_HEADER_BYTES = 16 * 1024

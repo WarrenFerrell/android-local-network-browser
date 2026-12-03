@@ -76,6 +76,7 @@ Cleartext HTTP is permitted for local endpoints. HTTPS keeps the system trust an
 - A complete HTTP response ends at its declared byte count, final chunk, or headers for bodyless responses. The proxy closes the upstream socket at that point even if the server leaves it open. Responses with no length or chunk framing still end when the server closes the connection.
 - Cleartext HTTP page and conventional favicon GETs to the same host and port wait their turn until the previous request starts responding or its socket closes. Abandoning a plain HTTP request closes its upstream socket. HTTPS and WebSocket tunnels aren't subject to the page-response timer.
 - Starting another top-level load with **Go** retires the previous page's open proxy connections, including WebSockets. The new page opens its own connections. A tunnel that closes in one direction has a short drain period for final bytes before both sockets are closed.
+- Repeated **Go** taps for the same address are ignored during an ongoing load and briefly after it finishes. If a load remains stuck, another **Go** can replace it after the retry window. A manual load waits for canceled discovery probes to close first. Upstream sockets are tracked before TCP connect so cleanup covers attempts still connecting.
 - The proxy is only a path to vetted addresses on the selected Wi-Fi network.
 - Platform discovery, unicast reverse DNS, DHCP address, and advertised hostnames are skipped on Android versions that cannot scope them. mDNS still runs when the interface is known.
 
@@ -122,7 +123,8 @@ These checks ran on this machine:
 - In 1.0.8 the JVM regression tests verified DHCP discovery with no gateway and one stalled port. The API 37 emulator confirmed that Diagnostics shows each probe result and reports when the DHCP address is the same as the gateway and doesn't need a duplicate check.
 - In 1.0.9 the JVM tests verified fixed-length, chunked, and bodyless response framing. The API 37 emulator loaded and refreshed an HTML page with CSS and JavaScript from a fixture that left completed connections open. The fixture logged that the proxy closed all six sockets without waiting for a server-side close.
 - In 1.0.10 the API 37 emulator loaded a page with a persistent WebSocket and refreshed it twice. The fixture confirmed that each previous socket closed before the next page was requested, and every new page received a WebSocket message.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.10` (code 11), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- In 1.0.11 five rapid **Go** taps produced one request on the API 37 emulator. A later deliberate reload produced one new request, and the fixture had no open sockets after either response. The JVM suite also verified retirement closes a socket registered by a connector that hasn't returned yet.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.11` (code 12), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

@@ -28,14 +28,21 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class DestinationRejectedException(message: String) : IOException(message)
+internal class ConnectionRetiredException : IOException("Browser connection was retired")
+
+internal interface UpstreamSocketOwner {
+    fun checkOpen()
+    fun register(socket: Socket)
+    fun close(socket: Socket)
+}
 
 /**
  * Loopback HTTP proxy. It accepts browser traffic only on 127.0.0.1 and opens
  * every upstream socket through the supplied connector, which is responsible for
  * Wi-Fi binding and destination policy.
  */
-class LoopbackProxy(
-    private val connectUpstream: (host: String, port: Int) -> Socket,
+internal class LoopbackProxy(
+    private val connectUpstream: (host: String, port: Int, owner: UpstreamSocketOwner) -> Socket,
     private val events: (String) -> Unit = {},
 ) : AutoCloseable {
     private val running = AtomicBoolean(true)
@@ -110,6 +117,8 @@ class LoopbackProxy(
             } else {
                 forward(client, input, header, request)
             }
+        } catch (_: ConnectionRetiredException) {
+            closeQuietly(client)
         } catch (rejected: DestinationRejectedException) {
             events("Blocked ${request.target}: ${rejected.message}")
             writeStatus(client, HttpURLConnection.HTTP_FORBIDDEN, "Destination is outside the selected Wi-Fi network")
@@ -215,9 +224,9 @@ class LoopbackProxy(
                 }
             }
             if (lifetime.isDisconnected()) return
-            val upstream = open(client, uri.host, port)
+            val upstream = open(client, uri.host, port, lifetime)
             try {
-                if (!lifetime.attach(upstream)) return
+                if (lifetime.isDisconnected()) return
                 sendRequest(input, upstream, origin, length)
                 if (length != 0L) lifetime.watch()
                 forwardResponse(client, upstream, request, document, pageRequest, ::release)
@@ -401,17 +410,49 @@ class LoopbackProxy(
         throw IOException("HTTP line exceeds the configured limit")
     }
 
-    private fun open(client: Socket, host: String, port: Int): Socket {
-        if (client.isClosed) throw SocketException("Browser connection was closed")
-        val upstream = connectUpstream(host, port)
-        synchronized(sockets) {
-            if (client.isClosed) {
-                closeQuietly(upstream)
-                throw SocketException("Browser connection was closed")
+    private fun open(client: Socket, host: String, port: Int, lifetime: ClientLifetime? = null): Socket {
+        val owned = mutableListOf<Socket>()
+        val owner = object : UpstreamSocketOwner {
+            override fun checkOpen() {
+                if (!running.get() || client.isClosed) throw ConnectionRetiredException()
             }
-            track(upstream)
+
+            override fun register(socket: Socket) {
+                synchronized(sockets) {
+                    try {
+                        checkOpen()
+                        track(socket)
+                        owned += socket
+                    } catch (error: IOException) {
+                        closeQuietly(socket)
+                        throw error
+                    }
+                }
+                if (lifetime != null && !lifetime.attach(socket)) {
+                    close(socket)
+                    throw ConnectionRetiredException()
+                }
+            }
+
+            override fun close(socket: Socket) {
+                closeQuietly(socket)
+                owned.remove(socket)
+            }
         }
-        return upstream
+        var result: Socket? = null
+        try {
+            owner.checkOpen()
+            val upstream = connectUpstream(host, port, owner)
+            if (upstream !in owned) {
+                closeQuietly(upstream)
+                throw IOException("Upstream socket was not registered before connecting")
+            }
+            owner.checkOpen()
+            result = upstream
+            return upstream
+        } finally {
+            owned.filter { it !== result }.forEach(::closeQuietly)
+        }
     }
 
     private fun relay(first: Socket, second: Socket) {

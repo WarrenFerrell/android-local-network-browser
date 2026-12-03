@@ -4,9 +4,11 @@ import com.localwifibrowser.config.AppConfig.Browser
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,7 +54,7 @@ class LoopbackProxyTest {
     fun cancelingAnUnansweredPageClosesTheOriginBeforeTheNextPageConnects() {
         val loopback = InetAddress.getLoopbackAddress()
         ServerSocket(0, 1, loopback).use { server ->
-            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+            LoopbackProxy({ _, _, owner -> owner.connectFixture(loopback, server.localPort) }).use { proxy ->
                 proxy.start()
                 server.soTimeout = TEST_SOCKET_TIMEOUT_MS
                 Socket("127.0.0.1", proxy.port).use { first ->
@@ -169,7 +171,7 @@ class LoopbackProxyTest {
                 }
             }
             Thread(fixture).apply { isDaemon = true }.start()
-            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+            LoopbackProxy({ _, _, owner -> owner.connectFixture(loopback, server.localPort) }).use { proxy ->
                 proxy.start()
                 val response = Socket("127.0.0.1", proxy.port).use { client ->
                     client.soTimeout = TEST_SOCKET_TIMEOUT_MS
@@ -206,9 +208,9 @@ class LoopbackProxyTest {
         }
         listener.isDaemon = true
         listener.start()
-        val proxy = LoopbackProxy({ host, _ ->
+        val proxy = LoopbackProxy({ host, _, owner ->
             if (host != "device.local") throw DestinationRejectedException("outside Wi-Fi")
-            Socket("127.0.0.1", upstream.localPort)
+            owner.connectFixture(InetAddress.getByName("127.0.0.1"), upstream.localPort)
         })
         proxy.start()
         try {
@@ -246,7 +248,9 @@ class LoopbackProxyTest {
         }
         listener.isDaemon = true
         listener.start()
-        val proxy = LoopbackProxy({ _, _ -> Socket("127.0.0.1", upstream.localPort) })
+        val proxy = LoopbackProxy({ _, _, owner ->
+            owner.connectFixture(InetAddress.getByName("127.0.0.1"), upstream.localPort)
+        })
         proxy.start()
         try {
             Socket("127.0.0.1", proxy.port).use { client ->
@@ -278,7 +282,7 @@ class LoopbackProxyTest {
         val loopback = InetAddress.getLoopbackAddress()
         ServerSocket(0, 1, loopback).use { server ->
             server.soTimeout = TEST_SOCKET_TIMEOUT_MS
-            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+            LoopbackProxy({ _, _, owner -> owner.connectFixture(loopback, server.localPort) }).use { proxy ->
                 proxy.start()
                 repeat(3) { round ->
                     Socket("127.0.0.1", proxy.port).use { client ->
@@ -306,7 +310,7 @@ class LoopbackProxyTest {
         val loopback = InetAddress.getLoopbackAddress()
         ServerSocket(0, 1, loopback).use { server ->
             server.soTimeout = TEST_SOCKET_TIMEOUT_MS
-            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+            LoopbackProxy({ _, _, owner -> owner.connectFixture(loopback, server.localPort) }).use { proxy ->
                 proxy.start()
                 Socket("127.0.0.1", proxy.port).use { client ->
                     client.soTimeout = (Browser.PROXY_TUNNEL_DRAIN_MS + CANCEL_CLOSE_TIMEOUT_MS).toInt()
@@ -328,8 +332,41 @@ class LoopbackProxyTest {
     }
 
     @Test
+    fun retirementClosesSocketsStillBeingConnected() {
+        val connecting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val socket = Socket()
+        LoopbackProxy({ _, _, owner ->
+            owner.register(socket)
+            connecting.countDown()
+            release.await(TEST_SOCKET_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            owner.checkOpen()
+            socket
+        }).use { proxy ->
+            proxy.start()
+            try {
+                Socket("127.0.0.1", proxy.port).use { client ->
+                    client.soTimeout = TEST_SOCKET_TIMEOUT_MS
+                    requestPage(client, "/connecting")
+                    assertTrue(connecting.await(TEST_SOCKET_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS))
+                    proxy.retireBrowserConnections()
+                    assertTrue(socket.isClosed)
+                    assertEquals(-1, client.getInputStream().read())
+                }
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    private fun UpstreamSocketOwner.connectFixture(address: InetAddress, port: Int): Socket = Socket().also {
+        register(it)
+        it.connect(InetSocketAddress(address, port), TEST_SOCKET_TIMEOUT_MS)
+    }
+
+    @Test
     fun closeReleasesTheListener() {
-        val proxy = LoopbackProxy({ _, _ -> error("not used") })
+        val proxy = LoopbackProxy({ _, _, _ -> error("not used") })
         proxy.start()
         val port = proxy.port
         proxy.close()

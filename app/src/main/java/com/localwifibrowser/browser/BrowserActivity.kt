@@ -128,7 +128,11 @@ class BrowserActivity : ComponentActivity() {
 
     private fun setupControls(awake: Boolean) {
         findViewById<Button>(R.id.go).setOnClickListener { submitAddress() }
-        findViewById<Button>(R.id.rediscover).setOnClickListener { model.rediscover() }
+        findViewById<Button>(R.id.rediscover).setOnClickListener {
+            webView?.stopLoading()
+            proxy?.retireBrowserConnections()
+            model.rediscover()
+        }
         grantPermission.setOnClickListener { requestLocalNetworkPermission(userInitiated = true) }
         address.setOnEditorActionListener { _, actionId, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP

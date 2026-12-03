@@ -13,20 +13,22 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
-class WifiUpstreamConnector(
+internal class WifiUpstreamConnector(
     private val network: Network,
     private val snapshot: NetworkSnapshot,
     private val resolve: (String) -> List<InetAddress>,
     private val events: (String) -> Unit,
 ) {
-    fun connect(host: String, port: Int): Socket {
+    fun connect(host: String, port: Int, owner: UpstreamSocketOwner): Socket {
         if (port !in NetworkProtocol.MIN_PORT..NetworkProtocol.MAX_PORT) throw DestinationRejectedException("Invalid port")
+        owner.checkOpen()
         val started = System.nanoTime()
         val addresses = if (isIpLiteral(host)) {
             listOfNotNull(runCatching { InetAddress.getByName(host) }.getOrNull())
         } else {
             resolve(host)
         }
+        owner.checkOpen()
         if (addresses.isEmpty()) throw UnknownHostException(host)
         if (addresses.any { !snapshot.allows(it.hostAddress.orEmpty()) }) {
             throw DestinationRejectedException("$host is outside the selected Wi-Fi network")
@@ -35,6 +37,7 @@ class WifiUpstreamConnector(
         return connectToVettedAddress(addresses) { address, timeoutMs ->
             val socket = Socket()
             try {
+                owner.register(socket)
                 network.bindSocket(socket)
                 socket.connect(InetSocketAddress(address, port), timeoutMs)
                 val local = socket.localAddress?.hostAddress?.substringBefore('%')
@@ -46,7 +49,8 @@ class WifiUpstreamConnector(
                 events("Wi-Fi $local → $host:$port (${address.hostAddress}): lookup ${dnsMs} ms, TCP ${tcpMs} ms")
                 socket
             } catch (error: Exception) {
-                runCatching { socket.close() }
+                owner.close(socket)
+                owner.checkOpen()
                 throw error
             }
         }
@@ -74,6 +78,8 @@ internal fun <T> connectToVettedAddress(
             return connect(address, attemptMs)
         } catch (rejected: DestinationRejectedException) {
             throw rejected
+        } catch (retired: ConnectionRetiredException) {
+            throw retired
         } catch (error: IOException) {
             failure = error
         }

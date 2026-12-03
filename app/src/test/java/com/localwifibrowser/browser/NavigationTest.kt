@@ -32,4 +32,23 @@ class NavigationTest {
         assertEquals(Browser.INITIAL_LOAD_NOTICE_MS, navigation.noticeAfterMs)
         assertEquals(Browser.RELOAD_TARGET_MS, navigation.copy(isReload = true).noticeAfterMs)
     }
+
+    @Test
+    fun repeatedGoForTheSameAddressCannotRestartAPendingLoad() {
+        val pending = navigation.copy(hasCommitted = false)
+        val now = pending.startedAtMs + Browser.PENDING_GO_RETRY_AFTER_MS - 1
+        assertTrue(pending.coalescesGo(pending.url, pending.generation, now))
+        assertFalse(pending.coalescesGo("http://device.local:9999/other", pending.generation, now))
+        assertFalse(pending.coalescesGo(pending.url, pending.generation + 1, now))
+        assertFalse(pending.coalescesGo(pending.url, pending.generation, now + 1))
+    }
+
+    @Test
+    fun aDeliberateReloadIsAllowedAfterTheSettlePeriod() {
+        val completedAtMs = 1_000L
+        val completed = navigation.copy(finishedAtMs = completedAtMs)
+        val settlesAt = completedAtMs + Browser.REPEATED_GO_SETTLE_MS
+        assertTrue(completed.coalescesGo(completed.url, completed.generation, settlesAt - 1))
+        assertFalse(completed.coalescesGo(completed.url, completed.generation, settlesAt))
+    }
 }

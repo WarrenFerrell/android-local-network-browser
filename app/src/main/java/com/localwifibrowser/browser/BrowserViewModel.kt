@@ -19,10 +19,13 @@ import com.localwifibrowser.session.WifiMonitor
 import com.localwifibrowser.session.WifiSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 
 data class Navigation(
@@ -33,9 +36,15 @@ data class Navigation(
     val rememberOnSuccess: Boolean = false,
     val startedAtMs: Long = 0,
     val hasCommitted: Boolean = false,
+    val finishedAtMs: Long? = null,
 ) {
     fun canReload(raw: String, wifiGeneration: Long): Boolean =
         hasCommitted && generation == wifiGeneration && HttpUrl.parse(raw)?.canonical() == url
+
+    fun coalescesGo(canonicalUrl: String, wifiGeneration: Long, nowMs: Long): Boolean =
+        generation == wifiGeneration && url == canonicalUrl &&
+            (finishedAtMs?.let { nowMs - it < AppConfig.Browser.REPEATED_GO_SETTLE_MS }
+                ?: (nowMs - startedAtMs < AppConfig.Browser.PENDING_GO_RETRY_AFTER_MS))
 
     val noticeAfterMs: Long
         get() = if (isReload) AppConfig.Browser.RELOAD_TARGET_MS else AppConfig.Browser.INITIAL_LOAD_NOTICE_MS
@@ -67,6 +76,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private var session: WifiSession? = null
     private var discovery: Job? = null
+    private var queuedGo: Job? = null
+    private var queuedUrl: String? = null
     private var slowLoad: Job? = null
     private var discoveryToken = 0L
     private var navigationToken = 0L
@@ -103,24 +114,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun submit(raw: String) {
         val current = session ?: return
         if (!permissionGranted) return
-        discoveryToken++
-        discovery?.cancel()
         val url = HttpUrl.parse(raw)?.canonical()
         if (url == null) {
+            discoveryToken++
+            discovery?.cancel()
+            cancelQueuedGo()
             discoveryDescription = "Enter an HTTP or HTTPS URL on this Wi-Fi network."
-            update(ui.value.copy(status = discoveryDescription))
+            update(ui.value.copy(status = discoveryDescription, navigation = null))
             refreshDiagnostics()
             return
         }
-        val isReload = ui.value.navigation?.canReload(url, current.snapshot.generation) == true
-        discoveryDescription = if (isReload) "Refreshing the page without rediscovery."
-            else "Opening the entered URL through the Wi-Fi proxy without a separate probe."
-        navigate(url, isReload = isReload, rememberOnSuccess = true)
+        val generation = current.snapshot.generation
+        val previous = ui.value.navigation
+        if (queuedUrl == url || previous?.coalescesGo(url, generation, SystemClock.elapsedRealtime()) == true) return
+
+        val isReload = previous?.canReload(url, generation) == true
+        val token = ++discoveryToken
+        val probes = discovery
+        probes?.cancel()
+        cancelQueuedGo()
+        fun open() {
+            discoveryDescription = if (isReload) "Refreshing the page without rediscovery."
+                else "Opening the entered URL through the Wi-Fi proxy without a separate probe."
+            navigate(url, isReload = isReload, rememberOnSuccess = true)
+        }
+        if (probes == null || probes.isCompleted) {
+            open()
+        } else {
+            queuedUrl = url
+            discoveryDescription = "Waiting for discovery connections to close."
+            update(ui.value.copy(status = discoveryDescription, choices = emptyList()))
+            refreshDiagnostics()
+            queuedGo = viewModelScope.launch {
+                probes.join()
+                if (!still(token, generation)) return@launch
+                queuedUrl = null
+                open()
+            }
+        }
     }
 
     fun choose(url: String) {
         if (!permissionGranted || url !in ui.value.choices) return
         val parsed = HttpUrl.parse(url) ?: return
+        cancelQueuedGo()
         session?.snapshot?.cacheKey?.let { urls.write(it, parsed.canonical()) }
         navigate(parsed.canonical())
     }
@@ -165,7 +202,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 active.cacheKey?.let { urls.write(it, committed.canonical()) }
             }
         }
-        update(current.copy(status = failure ?: "Opened $url", navigation = navigation.copy(hasCommitted = failure == null)))
+        update(
+            current.copy(
+                status = failure ?: "Opened $url",
+                navigation = navigation.copy(hasCommitted = failure == null, finishedAtMs = SystemClock.elapsedRealtime()),
+            ),
+        )
         if (pending) {
             val elapsed = SystemClock.elapsedRealtime() - navigation.startedAtMs
             noteTransport("${navigation.loadLabel} ${if (failure == null) "visible" else "failed"} after ${elapsed} ms: $url")
@@ -175,6 +217,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun onSession(generation: Long, next: WifiSession?) {
         session = next
         discovery?.cancel()
+        cancelQueuedGo()
         slowLoad?.cancel()
         discoveryLog.clear()
         discoveryToken += 1
@@ -214,7 +257,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!permissionGranted) return
         val token = ++discoveryToken
         val expected = current.snapshot.generation
-        discovery?.cancel()
+        cancelQueuedGo()
+        val previous = discovery
+        previous?.cancel()
         discoveryLog.clear()
         discovery = viewModelScope.launch {
             discoveryDescription = "Discovery in progress."
@@ -223,9 +268,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     status = if (useCache) "Revalidating the saved server for this Wi-Fi network…"
                     else "Rediscovering local web servers…",
                     choices = emptyList(),
+                    navigation = null,
                     diagnostics = diagnostics(),
                 ),
             )
+            // Keep the drain linked even if this replacement is canceled too.
+            withContext(NonCancellable) { previous?.join() }
+            ensureActive()
             val backend = backend(current)
             try {
                 val outcome = engine(current, backend) { entry ->
@@ -241,6 +290,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 backend.close()
             }
         }
+    }
+
+    private fun cancelQueuedGo() {
+        queuedGo?.cancel()
+        queuedGo = null
+        queuedUrl = null
     }
 
     private fun apply(outcome: DiscoveryOutcome) {
