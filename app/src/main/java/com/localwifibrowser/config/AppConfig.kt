@@ -10,6 +10,7 @@ internal object AppConfig {
         const val DIAGNOSTIC_LOG_LIMIT = 8
         const val PROXY_ACCEPT_BACKLOG = 50
         const val PROXY_MAX_HEADER_BYTES = 16 * 1024
+        const val PROXY_MAX_INFORMATIONAL_RESPONSES = 8
         const val PROXY_BUFFER_BYTES = 8 * 1024
         const val PROXY_HEADER_TIMEOUT_MS = 10_000
         const val PROXY_FIRST_RESPONSE_TIMEOUT_MS = 10_000

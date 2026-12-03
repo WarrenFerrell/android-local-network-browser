@@ -93,6 +93,57 @@ class LoopbackProxyTest {
         assertTrue(response, response.startsWith("HTTP/1.1 504"))
     }
 
+    @Test
+    fun closesTheOriginAfterReadingContentLengthWithoutWaitingForEof() {
+        val response = throughHttpOrigin { socket ->
+            readRequest(socket)
+            sendResponseAndWaitForProxyClose(
+                socket, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nhello",
+            )
+        }
+        assertTrue(response, response.contains("Connection: close\r\n") && response.endsWith("\r\n\r\nhello"))
+        assertTrue(response, !response.contains("keep-alive"))
+    }
+
+    @Test
+    fun closesTheOriginAfterTheFinalChunkAndTrailers() {
+        val chunks = "5;test=value\r\nhello\r\n0\r\nExample-Checksum: done\r\n\r\n"
+        val response = throughHttpOrigin { socket ->
+            readRequest(socket)
+            sendResponseAndWaitForProxyClose(
+                socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Example-Checksum\r\n\r\n$chunks",
+            )
+        }
+        assertTrue(response, response.contains("Transfer-Encoding: chunked\r\n") && response.endsWith(chunks))
+    }
+
+    @Test
+    fun headEndsAtHeadersEvenIfContentLengthDescribesAGetBody() {
+        val response = throughHttpOrigin(method = "HEAD") { socket ->
+            assertEquals("HEAD / HTTP/1.1", readRequest(socket))
+            sendResponseAndWaitForProxyClose(socket, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")
+        }
+        assertTrue(response, response.endsWith("Connection: close\r\n\r\n"))
+    }
+
+    @Test
+    fun forwardsInformationalHeadersThenFinishesANoBodyResponse() {
+        val response = throughHttpOrigin { socket ->
+            readRequest(socket)
+            sendResponseAndWaitForProxyClose(
+                socket, "HTTP/1.1 103 Early Hints\r\nLink: </page.css>; rel=preload\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n",
+            )
+        }
+        assertTrue(response, response.startsWith("HTTP/1.1 103") && "\r\n\r\nHTTP/1.1 204" in response)
+    }
+
+    private fun sendResponseAndWaitForProxyClose(socket: Socket, response: String) {
+        socket.soTimeout = CANCEL_CLOSE_TIMEOUT_MS
+        socket.getOutputStream().write(response.toByteArray(Charsets.US_ASCII))
+        // The origin deliberately doesn't close its write side.
+        assertEquals(-1, socket.getInputStream().read())
+    }
+
     private fun requestPage(client: Socket, path: String) {
         client.getOutputStream().write(
             "GET http://device.local$path HTTP/1.1\r\nHost: device.local\r\nAccept: text/html\r\n\r\n".toByteArray(),
@@ -107,7 +158,7 @@ class LoopbackProxyTest {
         }
     }
 
-    private fun throughHttpOrigin(page: Boolean = false, origin: (Socket) -> Unit): String {
+    private fun throughHttpOrigin(page: Boolean = false, method: String = "GET", origin: (Socket) -> Unit): String {
         val loopback = InetAddress.getLoopbackAddress()
         return ServerSocket(0, 1, loopback).use { server ->
             server.soTimeout = TEST_SOCKET_TIMEOUT_MS
@@ -123,7 +174,7 @@ class LoopbackProxyTest {
                 val response = Socket("127.0.0.1", proxy.port).use { client ->
                     client.soTimeout = TEST_SOCKET_TIMEOUT_MS
                     if (page) requestPage(client, "/") else {
-                        client.getOutputStream().write("GET http://device.local/ HTTP/1.1\r\nHost: device.local\r\n\r\n".toByteArray())
+                        client.getOutputStream().write("$method http://device.local/ HTTP/1.1\r\nHost: device.local\r\n\r\n".toByteArray())
                     }
                     client.getInputStream().readBytes().toString(Charsets.US_ASCII)
                 }

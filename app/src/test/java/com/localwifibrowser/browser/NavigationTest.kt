@@ -28,9 +28,8 @@ class NavigationTest {
     }
 
     @Test
-    fun initialLoadHasItsOwnLongerNoticeThreshold() {
+    fun initialLoadAndReloadUseTheirOwnConfiguredNoticeThresholds() {
         assertEquals(Browser.INITIAL_LOAD_NOTICE_MS, navigation.noticeAfterMs)
         assertEquals(Browser.RELOAD_TARGET_MS, navigation.copy(isReload = true).noticeAfterMs)
-        assertTrue(Browser.PROXY_FIRST_RESPONSE_TIMEOUT_MS > Browser.RELOAD_TARGET_MS)
     }
 }

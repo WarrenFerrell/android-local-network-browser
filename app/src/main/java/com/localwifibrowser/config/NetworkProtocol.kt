@@ -17,9 +17,14 @@ internal object NetworkProtocol {
         const val DEFAULT_PORT = 80
         const val DEFAULT_TLS_PORT = 443
         const val VERSION = "HTTP/1.1"
-        const val HEADER_TERMINATOR = "\r\n\r\n"
+        const val LINE_ENDING = "\r\n"
+        const val HEADER_TERMINATOR = LINE_ENDING + LINE_ENDING
+        const val CHUNK_SIZE_RADIX = 16
         const val LENGTH_REQUIRED = 411
         const val GATEWAY_TIMEOUT = 504
+        const val SWITCHING_PROTOCOLS = 101
+        val RESPONSE_VERSIONS = setOf("HTTP/1.0", VERSION)
+        val INFORMATIONAL_STATUS_CODES = 100..199
         val STATUS_CODES = 100..599
         val REDIRECT_STATUS_CODES = 300..399
     }

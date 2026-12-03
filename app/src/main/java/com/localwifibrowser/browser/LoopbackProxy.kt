@@ -3,6 +3,7 @@ package com.localwifibrowser.browser
 import com.localwifibrowser.config.AppConfig.Browser
 import com.localwifibrowser.config.NetworkProtocol
 import com.localwifibrowser.config.NetworkProtocol.Http
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -202,7 +203,7 @@ class LoopbackProxy(
                 if (!lifetime.attach(upstream)) return
                 sendRequest(input, upstream, origin, length)
                 if (length != 0L) lifetime.watch()
-                forwardResponse(client, upstream, request.target, document, pageRequest, ::release)
+                forwardResponse(client, upstream, request, document, pageRequest, ::release)
             } finally {
                 closeQuietly(upstream)
             }
@@ -225,17 +226,18 @@ class LoopbackProxy(
     }
 
     private fun forwardResponse(
-        client: Socket, upstream: Socket, target: String, document: Boolean, pageRequest: Boolean,
+        client: Socket, upstream: Socket, request: RequestLine, document: Boolean, pageRequest: Boolean,
         onFirstBytes: () -> Unit,
     ) {
         // HTTP request framing already marks the end of the request. A TCP FIN here
         // can make the origin discard the request before it sends its response.
         upstream.soTimeout = if (pageRequest) Browser.PROXY_FIRST_RESPONSE_TIMEOUT_MS else Browser.PROXY_RESPONSE_TIMEOUT_MS
-        val input = upstream.getInputStream()
-        val buffer = ByteArray(Browser.PROXY_BUFFER_BYTES)
+        val target = request.target
+        val input = BufferedInputStream(upstream.getInputStream(), Browser.PROXY_BUFFER_BYTES)
         val started = System.nanoTime()
-        val count = try {
-            input.read(buffer)
+        input.mark(1)
+        val firstByte = try {
+            input.read()
         } catch (_: SocketTimeoutException) {
             closeQuietly(upstream)
             events("Connected over Wi-Fi, but the server did not send HTTP headers for $target")
@@ -247,24 +249,139 @@ class LoopbackProxy(
         }
         onFirstBytes()
         upstream.soTimeout = Browser.PROXY_RESPONSE_TIMEOUT_MS
-        if (count < 0) {
+        if (firstByte < 0) {
             events("The local server closed without responding to $target")
             writeStatus(client, HttpURLConnection.HTTP_BAD_GATEWAY, "The local server closed without responding")
             return
         }
+        input.reset()
         val waitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
         if (document || waitMs >= Browser.LOG_SLOW_RESPONSE_MS) events("First HTTP response bytes after ${waitMs} ms: $target")
+        var responseStarted = false
         try {
             val output = client.getOutputStream()
-            output.write(buffer, 0, count)
-            input.copyTo(output)
-            output.flush()
+            var informationalCount = 0
+            while (true) {
+                val head = readHeaders(input) ?: throw IOException("Incomplete HTTP response headers")
+                val status = responseStatus(head)
+                val informational = status in Http.INFORMATIONAL_STATUS_CODES
+                if (informational && ++informationalCount > Browser.PROXY_MAX_INFORMATIONAL_RESPONSES) {
+                    throw IOException("Too many informational HTTP responses")
+                }
+                val framing = responseFraming(head, request.method, status)
+                responseStarted = true
+                writeResponseHeaders(output, head, informational)
+                output.flush()
+                if (informational) continue
+                when (framing) {
+                    ResponseBody.None -> Unit
+                    is ResponseBody.Fixed -> copyExactly(input, output, framing.length)
+                    ResponseBody.Chunked -> copyChunked(input, output)
+                    ResponseBody.UntilClose -> input.copyTo(output, Browser.PROXY_BUFFER_BYTES)
+                }
+                output.flush()
+                break
+            }
         } catch (error: IOException) {
-            // A response has already started. Do not append a second HTTP status.
             events("Response interrupted for $target: ${error.message ?: error.javaClass.simpleName}")
+            if (!responseStarted) {
+                writeStatus(client, HttpURLConnection.HTTP_BAD_GATEWAY, "The local server did not send a complete HTTP response")
+            }
         } finally {
             closeQuietly(client)
         }
+    }
+
+    private sealed interface ResponseBody {
+        data object None : ResponseBody
+        data class Fixed(val length: Long) : ResponseBody
+        data object Chunked : ResponseBody
+        data object UntilClose : ResponseBody
+    }
+
+    private fun responseStatus(head: HeaderBlock): Int {
+        val parts = head.startLine.split(' ', limit = 3)
+        val status = parts.getOrNull(1)?.toIntOrNull() ?: throw IOException("Missing HTTP response status")
+        if (parts.first() !in Http.RESPONSE_VERSIONS || status !in Http.STATUS_CODES || status == Http.SWITCHING_PROTOCOLS) {
+            throw IOException("Unsupported HTTP response status")
+        }
+        return status
+    }
+
+    private fun responseFraming(head: HeaderBlock, method: String, status: Int): ResponseBody {
+        if (method == "HEAD" || status in Http.INFORMATIONAL_STATUS_CODES ||
+            status == HttpURLConnection.HTTP_NO_CONTENT || status == HttpURLConnection.HTTP_NOT_MODIFIED
+        ) return ResponseBody.None
+
+        val encodings = head.tokens("Transfer-Encoding")
+        val lengths = head.tokens("Content-Length")
+        if (encodings.isNotEmpty()) {
+            if (lengths.isNotEmpty()) throw IOException("Ambiguous HTTP response body length")
+            return if (encodings.last().equals("chunked", ignoreCase = true)) ResponseBody.Chunked else ResponseBody.UntilClose
+        }
+        if (lengths.isEmpty()) return ResponseBody.UntilClose
+        val length = lengths.first().takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toLongOrNull()
+            ?: throw IOException("Invalid HTTP Content-Length")
+        if (lengths.any { it != lengths.first() }) throw IOException("Conflicting HTTP Content-Length headers")
+        return ResponseBody.Fixed(length)
+    }
+
+    private fun writeResponseHeaders(output: OutputStream, head: HeaderBlock, informational: Boolean) {
+        val headers = buildString {
+            append(head.startLine).append(Http.LINE_ENDING)
+            for ((name, value) in head.headers) {
+                if (name.lowercase() !in RESPONSE_CONNECTION_HEADERS) {
+                    append(name).append(": ").append(value).append(Http.LINE_ENDING)
+                }
+            }
+            if (!informational) append("Connection: close").append(Http.LINE_ENDING)
+            append(Http.LINE_ENDING)
+        }
+        output.write(headers.toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private fun copyChunked(input: InputStream, output: OutputStream) {
+        val lineEnding = ascii(Http.LINE_ENDING)
+        while (true) {
+            val line = readCrlfLine(input, Browser.PROXY_MAX_HEADER_BYTES)
+            val size = line.toString(Charsets.ISO_8859_1).substringBefore(';').trim()
+                .takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } }
+                ?.toLongOrNull(Http.CHUNK_SIZE_RADIX) ?: throw IOException("Invalid HTTP chunk size")
+            output.write(line)
+            output.write(lineEnding)
+            if (size == 0L) {
+                var remaining = Browser.PROXY_MAX_HEADER_BYTES
+                do {
+                    val trailer = readCrlfLine(input, remaining)
+                    remaining -= trailer.size + lineEnding.size
+                    output.write(trailer)
+                    output.write(lineEnding)
+                } while (trailer.isNotEmpty())
+                return
+            }
+            copyExactly(input, output, size)
+            if (lineEnding.any { input.read() != (it.toInt() and NetworkProtocol.OCTET_MASK) }) {
+                throw IOException("Invalid HTTP chunk terminator")
+            }
+            output.write(lineEnding)
+            output.flush()
+        }
+    }
+
+    private fun readCrlfLine(input: InputStream, limit: Int): ByteArray {
+        val line = ByteArrayOutputStream()
+        while (line.size() + Http.LINE_ENDING.length <= limit) {
+            when (val byte = input.read()) {
+                -1 -> throw IOException("Incomplete HTTP line")
+                '\r'.code -> {
+                    if (input.read() != '\n'.code) throw IOException("Invalid HTTP line ending")
+                    return line.toByteArray()
+                }
+                '\n'.code -> throw IOException("Invalid HTTP line ending")
+                else -> line.write(byte)
+            }
+        }
+        throw IOException("HTTP line exceeds the configured limit")
     }
 
     private fun open(host: String, port: Int): Socket {
@@ -352,6 +469,8 @@ class LoopbackProxy(
     private data class RequestLine(val method: String, val target: String)
     private data class HeaderBlock(val startLine: String, val headers: List<Pair<String, String>>) {
         fun value(name: String): String? = headers.lastOrNull { it.first.equals(name, true) }?.second
+        fun tokens(name: String): List<String> = headers.filter { it.first.equals(name, true) }
+            .flatMap { it.second.split(',').map(String::trim) }
     }
 
     private fun readHeaders(input: InputStream): HeaderBlock? {
@@ -378,7 +497,7 @@ class LoopbackProxy(
                 )
             }
         }
-        throw IOException("Request headers are too large")
+        throw IOException("HTTP headers are too large")
     }
 
     private fun parseRequestLine(line: String): RequestLine? {
@@ -427,7 +546,7 @@ class LoopbackProxy(
         var remaining = length
         while (remaining > 0) {
             val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-            if (count < 0) throw IOException("Request ended before its body")
+            if (count < 0) throw IOException("HTTP body ended before its declared length")
             output.write(buffer, 0, count)
             remaining -= count
         }
@@ -448,5 +567,6 @@ class LoopbackProxy(
         const val RELAY_DIRECTIONS = 2
         val SAFE_METHODS = setOf("GET", "HEAD", "OPTIONS")
         val HOP_BY_HOP = setOf("connection", "proxy-connection", "keep-alive", "proxy-authorization", "te", "trailer", "transfer-encoding")
+        val RESPONSE_CONNECTION_HEADERS = setOf("connection", "proxy-connection", "keep-alive")
     }
 }

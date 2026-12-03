@@ -19,7 +19,7 @@ The app looks for local web pages automatically. If it doesn't find yours, tap *
 
 Tap **Go** to open an address directly without waiting for automatic discovery. The Wi-Fi proxy still checks where it connects. Tap **Go** again to refresh without resubmitting a form. The first hostname lookup and the server's reply can still take time.
 
-The first load has more time to fetch the page and its resources. Once the page is visible, tapping **Go** again requests fresh HTML and lets WebView reuse resources that are still fresh in its cache. Servers can require revalidation or forbid caching, so two seconds is a reload target, not a cutoff. For cleartext HTTP page requests, the proxy closes the connection if the server doesn't send any response bytes within 10 seconds by default. **⋮ → Diagnostics** reports initial-load and reload timing separately.
+The first load fetches the page and its resources. Once the page is visible, tapping **Go** again requests fresh HTML and lets WebView reuse resources that are still fresh in its cache. The reload notice threshold in `AppConfig.kt` is a target, not a cutoff. For cleartext HTTP page requests, the proxy closes the connection if the server doesn't send any response bytes within 10 seconds by default. **⋮ → Diagnostics** reports initial-load and reload timing separately.
 
 “No server found automatically” only describes discovery. If you already know the address, enter it and tap **Go**. If the app connects but receives no HTTP reply, check that the exact same URL, including its `http://` or `https://` and port, loads on another device on that Wi-Fi.
 
@@ -48,7 +48,7 @@ Discovery stops at the first stage that produces a validated page:
 
 Android NSD is used from API 33 and only accepts records attributed to the selected network. Older releases skip platform NSD. Interface-scoped mDNS is used when the Wi-Fi interface name is known. Unicast PTR queries use `DnsResolver` from API 29 with cache lookup disabled. The DHCP server address is read from API 30. A missing answer is normal, and discovery continues.
 
-Reverse names must forward-resolve back to the queried address on the selected network. `.local` names are resolved with mDNS first and are preferred when several results are equivalent. The advertised scheme and port are kept. When a record has no port, the app tries the saved pairs, initially HTTP 80, HTTPS 443, and HTTP 9999. Those pairs are editable from the menu and persist across recreation.
+Reverse names must forward-resolve back to the queried address on the selected network. `.local` names are resolved with mDNS first and are preferred when several results are equivalent. The advertised scheme and port are kept. When a record has no port, the app tries the saved pairs, initially HTTP 9999, HTTP 80, and HTTPS 443. Those pairs are editable from the menu and persist across recreation.
 
 A probe sends a bounded HEAD and falls back to GET when HEAD times out, is unsupported, or does not yield an HTTP response. An authentication challenge counts as a response. Redirects that leave the selected network reject the candidate. An in-scope redirect to the resolved address keeps the verified hostname. Results are deduplicated inside the successful stage. One result opens; several are shown as choices. Rediscover ignores the saved URL.
 
@@ -73,6 +73,7 @@ Cleartext HTTP is permitted for local endpoints. HTTPS keeps the system trust an
 - Downloads and schemes other than HTTP, HTTPS, and `about` are blocked.
 - WebRTC media uses UDP and is not carried by the HTTP proxy.
 - Chunked request bodies are rejected.
+- A complete HTTP response ends at its declared byte count, final chunk, or headers for bodyless responses. The proxy closes the upstream socket at that point even if the server leaves it open. Responses with no length or chunk framing still end when the server closes the connection.
 - Cleartext HTTP page and conventional favicon GETs to the same host and port wait their turn until the previous request starts responding or its socket closes. Abandoning a plain HTTP request closes its upstream socket. HTTPS and WebSocket tunnels aren't subject to the page-response timer.
 - The proxy is only a path to vetted addresses on the selected Wi-Fi network.
 - Platform discovery, unicast reverse DNS, DHCP address, and advertised hostnames are skipped on Android versions that cannot scope them. mDNS still runs when the interface is known.
@@ -118,7 +119,8 @@ These checks ran on this machine:
 - On the API 37 emulator, 1.0.6 closed an unanswered page connection after about 1.75 seconds without a follow-up favicon request. Canceling a stalled load closed its socket before the replacement page connected. Healthy navigation and refresh still worked.
 - On the API 37 emulator, 1.0.7 displayed a fixture with deliberately delayed HTML and CSS in 4.88 seconds on the first load. The reload displayed fresh HTML in 0.58 seconds without requesting the cached stylesheet again.
 - In 1.0.8 the JVM regression tests verified DHCP discovery with no gateway and one stalled port. The API 37 emulator confirmed that Diagnostics shows each probe result and reports when the DHCP address is the same as the gateway and doesn't need a duplicate check.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.8` (code 9), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- In 1.0.9 the JVM tests verified fixed-length, chunked, and bodyless response framing. The API 37 emulator loaded and refreshed an HTML page with CSS and JavaScript from a fixture that left completed connections open. The fixture logged that the proxy closed all six sockets without waiting for a server-side close.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.9` (code 10), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 
