@@ -8,6 +8,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
 import java.util.Collections
@@ -163,7 +164,13 @@ class LoopbackProxy(
         upstream.soTimeout = RESPONSE_TIMEOUT_MS
         val input = upstream.getInputStream()
         val buffer = ByteArray(8192)
-        val count = input.read(buffer)
+        val count = try {
+            input.read(buffer)
+        } catch (_: SocketTimeoutException) {
+            events("Connected over Wi-Fi, but the server did not send HTTP headers for $target")
+            writeStatus(client, 504, "Connected to the server, but it did not send an HTTP response in time")
+            return
+        }
         if (count < 0) {
             events("The local server closed without responding to $target")
             writeStatus(client, 502, "The local server closed without responding")

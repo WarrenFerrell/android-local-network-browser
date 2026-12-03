@@ -12,19 +12,15 @@ import kotlinx.coroutines.withContext
 
 class NetworkEndpointProbe(private val network: Network) : EndpointProbe {
     override suspend fun probe(url: HttpUrl): ProbeResponse = withContext(Dispatchers.IO) {
-        val head = request(url, "HEAD")
-        val retry = head.httpStatus == 405 || head.httpStatus == 501 ||
-            head.failure == ProbeFailure.NOT_HTTP || head.failure == ProbeFailure.UNREACHABLE
-        if (!retry) return@withContext head
-        val get = request(url, "GET")
-        if (get.httpStatus != null || get.failure == ProbeFailure.TLS) get else head
+        probeHeadThenGet { method -> request(url, method) }
     }
 
     private fun request(url: HttpUrl, method: String): ProbeResponse {
         val connection = (network.openConnection(URL(url.canonical()), Proxy.NO_PROXY) as HttpURLConnection).apply {
             instanceFollowRedirects = false
-            connectTimeout = 2_000
-            readTimeout = 2_000
+            // Leave time in the discovery stage for GET on servers that ignore HEAD.
+            connectTimeout = if (method == "HEAD") 1_500 else 2_000
+            readTimeout = if (method == "HEAD") 1_500 else 2_000
             requestMethod = method
             setRequestProperty("Accept", "*/*")
             setRequestProperty("Connection", "close")
@@ -48,4 +44,14 @@ class NetworkEndpointProbe(private val network: Network) : EndpointProbe {
             connection.disconnect()
         }
     }
+}
+
+internal inline fun probeHeadThenGet(request: (String) -> ProbeResponse): ProbeResponse {
+    val head = request("HEAD")
+    val retry = head.httpStatus == 405 || head.httpStatus == 501 ||
+        head.failure in setOf(ProbeFailure.NOT_HTTP, ProbeFailure.UNREACHABLE, ProbeFailure.TIMEOUT)
+    if (!retry) return head
+    // The fallback result is authoritative: a 405/501 from HEAD alone does not
+    // show that the page can be retrieved.
+    return request("GET")
 }

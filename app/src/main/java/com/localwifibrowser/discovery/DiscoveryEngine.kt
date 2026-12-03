@@ -110,7 +110,7 @@ class DiscoveryEngine(
                 val dhcp = verifyAddress(snapshot.dhcp, DiscoveryStage.DHCP)
                 if (dhcp != null) return@withTimeout dhcp
             }
-            DiscoveryOutcome.NeedsManual("No local web server responded. Enter its URL to continue.")
+            DiscoveryOutcome.NeedsManual("No server found automatically. Enter the address and tap Go.")
         }
     }
 
@@ -240,7 +240,7 @@ class DiscoveryEngine(
             DiscoveryOutcome.Cancelled
         } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
             if (!isCurrent() || !currentCoroutineContext().isActive) throw timeout
-            DiscoveryOutcome.NeedsManual("Discovery timed out before a local web server responded.")
+            DiscoveryOutcome.NeedsManual("Automatic discovery timed out. Enter the address and tap Go.")
         } catch (cancelled: CancellationException) {
             throw cancelled
         }

@@ -192,7 +192,7 @@ class DiscoveryEngineTest {
         harness.services = { delay(60.seconds); emptyList() }
         val outcome = harness.engine(stage = 50.milliseconds, overall = 400.milliseconds).discover(useCache = false)
         assertTrue((outcome as DiscoveryOutcome.NeedsManual).reason.contains("timed out", ignoreCase = true) ||
-            outcome.reason.contains("No local", ignoreCase = true))
+            outcome.reason.contains("No server found automatically", ignoreCase = true))
     }
 
     private fun ok() = ProbeResponse(httpStatus = 200)
