@@ -19,7 +19,7 @@ The app looks for local web pages automatically. If it doesn't find yours, tap *
 
 Tap **Go** to open an address directly without waiting for automatic discovery. The Wi-Fi proxy still checks where it connects. Tap **Go** again to refresh without resubmitting a form. The first hostname lookup and the server's reply can still take time.
 
-If a page hasn't appeared after two seconds, the app shows a slow-load message while it continues waiting. For cleartext HTTP page requests, the proxy closes the connection if the server doesn't start responding within the first-response timeout (1.75 seconds by default). **⋮ → Diagnostics** shows DNS lookup, TCP connect, HTTP response (for cleartext HTTP), and page timing.
+The first load has more time to fetch the page and its resources. Once the page is visible, tapping **Go** again requests fresh HTML and lets WebView reuse resources that are still fresh in its cache. Servers can require revalidation or forbid caching, so two seconds is a reload target, not a cutoff. For cleartext HTTP page requests, the proxy closes the connection if the server doesn't send any response bytes within 10 seconds by default. **⋮ → Diagnostics** reports initial-load and reload timing separately.
 
 “No server found automatically” only describes discovery. If you already know the address, enter it and tap **Go**. If the app connects but receives no HTTP reply, check that the exact same URL, including its `http://` or `https://` and port, loads on another device on that Wi-Fi.
 
@@ -116,7 +116,8 @@ These checks ran on this machine:
 - On the API 37 emulator, 1.0.4 found and opened a gateway fixture that ignores HEAD by falling back to GET. A manual request to a server that accepted the connection but sent no HTTP showed an explicit HTTP 504.
 - On the API 37 emulator, 1.0.5 showed the first page and refreshed it in under two seconds against a responsive LAN fixture. A fixture that waited three seconds showed the slow-load notice, then loaded when the response arrived.
 - On the API 37 emulator, 1.0.6 closed an unanswered page connection after about 1.75 seconds without a follow-up favicon request. Canceling a stalled load closed its socket before the replacement page connected. Healthy navigation and refresh still worked.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.6` (code 7), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- On the API 37 emulator, 1.0.7 displayed a fixture with deliberately delayed HTML and CSS in 4.88 seconds on the first load. The reload displayed fresh HTML in 0.58 seconds without requesting the cached stylesheet again.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.7` (code 8), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

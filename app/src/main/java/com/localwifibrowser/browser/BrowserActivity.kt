@@ -297,8 +297,9 @@ class BrowserActivity : ComponentActivity() {
         if (loadedToken != Long.MIN_VALUE) view.stopLoading()
         loadedToken = navigation.token
         address.setText(navigation.url)
-        if (navigation.isReopen) {
-            // An explicit GET can refresh an address without resubmitting a page's form.
+        if (navigation.isReload) {
+            // Revalidate the document with a GET. Leave WebView's resource cache
+            // in LOAD_DEFAULT and don't replay form submissions with reload().
             view.loadUrl(navigation.url, mapOf("Cache-Control" to "no-cache"))
         } else {
             view.loadUrl(navigation.url)

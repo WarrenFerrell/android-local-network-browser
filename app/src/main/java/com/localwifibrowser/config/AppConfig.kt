@@ -5,13 +5,14 @@ import com.localwifibrowser.discovery.SchemePort
 /** App defaults and limits. Timing values use milliseconds unless indicated. */
 internal object AppConfig {
     object Browser {
-        const val SLOW_LOAD_MS = 2_000L
+        const val RELOAD_TARGET_MS = 2_000L
+        const val INITIAL_LOAD_NOTICE_MS = 10_000L
         const val DIAGNOSTIC_LOG_LIMIT = 8
         const val PROXY_ACCEPT_BACKLOG = 50
         const val PROXY_MAX_HEADER_BYTES = 16 * 1024
         const val PROXY_BUFFER_BYTES = 8 * 1024
         const val PROXY_HEADER_TIMEOUT_MS = 10_000
-        const val PROXY_FIRST_RESPONSE_TIMEOUT_MS = 1_750
+        const val PROXY_FIRST_RESPONSE_TIMEOUT_MS = 10_000
         const val PROXY_ORIGIN_QUEUE_TIMEOUT_MS = 2_000L
         const val PROXY_RESPONSE_TIMEOUT_MS = 30_000
         const val LOG_SLOW_RESPONSE_MS = 1_000L

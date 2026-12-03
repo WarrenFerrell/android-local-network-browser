@@ -29,16 +29,20 @@ data class Navigation(
     val url: String,
     val token: Long,
     val generation: Long,
-    val isReopen: Boolean = false,
+    val isReload: Boolean = false,
     val rememberOnSuccess: Boolean = false,
     val startedAtMs: Long = 0,
+    val hasCommitted: Boolean = false,
 ) {
-    fun matches(raw: String, wifiGeneration: Long): Boolean =
-        generation == wifiGeneration && HttpUrl.parse(raw)?.canonical() == url
+    fun canReload(raw: String, wifiGeneration: Long): Boolean =
+        hasCommitted && generation == wifiGeneration && HttpUrl.parse(raw)?.canonical() == url
 
-    val openingStatus: String get() = "Opening $url…"
+    val noticeAfterMs: Long
+        get() = if (isReload) AppConfig.Browser.RELOAD_TARGET_MS else AppConfig.Browser.INITIAL_LOAD_NOTICE_MS
+    val loadLabel: String get() = if (isReload) "Reload" else "Initial load"
+    val openingStatus: String get() = if (isReload) "Refreshing $url…" else "Opening $url…"
     val slowStatus: String
-        get() = "Still loading after ${AppConfig.Browser.SLOW_LOAD_MS.milliseconds}. Check Diagnostics for details."
+        get() = "$loadLabel still in progress after ${noticeAfterMs.milliseconds}. Check Diagnostics for details."
     fun isPending(status: String): Boolean = status == openingStatus || status == slowStatus
 }
 
@@ -107,9 +111,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             refreshDiagnostics()
             return
         }
-        val isReopen = ui.value.navigation?.matches(url, current.snapshot.generation) == true
-        discoveryDescription = "Opening the entered URL through the Wi-Fi proxy without a separate probe."
-        navigate(url, isReopen = isReopen, rememberOnSuccess = true)
+        val isReload = ui.value.navigation?.canReload(url, current.snapshot.generation) == true
+        discoveryDescription = if (isReload) "Refreshing the page without rediscovery."
+            else "Opening the entered URL through the Wi-Fi proxy without a separate probe."
+        navigate(url, isReload = isReload, rememberOnSuccess = true)
     }
 
     fun choose(url: String) {
@@ -159,10 +164,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 active.cacheKey?.let { urls.write(it, committed.canonical()) }
             }
         }
-        update(current.copy(status = failure ?: "Opened $url"))
+        update(current.copy(status = failure ?: "Opened $url", navigation = navigation.copy(hasCommitted = failure == null)))
         if (pending) {
             val elapsed = SystemClock.elapsedRealtime() - navigation.startedAtMs
-            noteTransport("${if (failure == null) "Page visible" else "Load failed"} after ${elapsed} ms: $url")
+            noteTransport("${navigation.loadLabel} ${if (failure == null) "visible" else "failed"} after ${elapsed} ms: $url")
         }
     }
 
@@ -250,9 +255,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshDiagnostics()
     }
 
-    private fun navigate(url: String, isReopen: Boolean = false, rememberOnSuccess: Boolean = false) {
+    private fun navigate(url: String, isReload: Boolean = false, rememberOnSuccess: Boolean = false) {
         val generation = session?.snapshot?.generation ?: return
-        val navigation = Navigation(url, ++navigationToken, generation, isReopen, rememberOnSuccess, SystemClock.elapsedRealtime())
+        val navigation = Navigation(
+            url, ++navigationToken, generation, isReload, rememberOnSuccess, SystemClock.elapsedRealtime(),
+        )
         slowLoad?.cancel()
         update(
             ui.value.copy(
@@ -262,11 +269,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             ),
         )
         slowLoad = viewModelScope.launch {
-            delay(AppConfig.Browser.SLOW_LOAD_MS)
+            delay(navigation.noticeAfterMs)
             val current = ui.value
             if (current.navigation?.token == navigation.token && current.status == navigation.openingStatus) {
                 update(current.copy(status = navigation.slowStatus))
-                noteTransport("Page not visible within ${AppConfig.Browser.SLOW_LOAD_MS} ms: $url")
+                noteTransport("${navigation.loadLabel} not visible within ${navigation.noticeAfterMs} ms: $url")
             }
         }
         refreshDiagnostics()
