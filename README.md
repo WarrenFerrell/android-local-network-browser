@@ -54,7 +54,7 @@ A probe sends a bounded HEAD and falls back to GET when HEAD times out, is unsup
 
 The saved URL is stored only under a fingerprint of the network id and a real BSSID. A missing, redacted, or non-MAC BSSID disables persistence for that network. The app does not request location permission and does not use the SSID as the cache key.
 
-Each stage has a 6 second limit and the whole search has a 24 second limit. The two Android NSD service types are browsed in parallel. Directly entered URLs skip the probe and are saved only after a page loads, when a network cache identity is available. Positive mDNS hostname answers are reused in memory for up to 30 seconds; a network change invalidates the resolver and in-flight results.
+Each stage has a 6 second limit and the whole search has a 24 second limit. A slow probe does not discard other results already verified in the same stage. When no gateway is available, discovery still tries the DHCP server address. **⋮ → Diagnostics → Discovery probes** shows which stages ran and how each recent probe ended. The two Android NSD service types are browsed in parallel. Directly entered URLs skip the probe and are saved only after a page loads, when a network cache identity is available. Positive mDNS hostname answers are reused in memory for up to 30 seconds; a network change invalidates the resolver and in-flight results.
 
 ## Permissions
 
@@ -117,7 +117,8 @@ These checks ran on this machine:
 - On the API 37 emulator, 1.0.5 showed the first page and refreshed it in under two seconds against a responsive LAN fixture. A fixture that waited three seconds showed the slow-load notice, then loaded when the response arrived.
 - On the API 37 emulator, 1.0.6 closed an unanswered page connection after about 1.75 seconds without a follow-up favicon request. Canceling a stalled load closed its socket before the replacement page connected. Healthy navigation and refresh still worked.
 - On the API 37 emulator, 1.0.7 displayed a fixture with deliberately delayed HTML and CSS in 4.88 seconds on the first load. The reload displayed fresh HTML in 0.58 seconds without requesting the cached stylesheet again.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.7` (code 8), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- In 1.0.8 the JVM regression tests verified DHCP discovery with no gateway and one stalled port. The API 37 emulator confirmed that Diagnostics shows each probe result and reports when the DHCP address is the same as the gateway and doesn't need a duplicate check.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.8` (code 9), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

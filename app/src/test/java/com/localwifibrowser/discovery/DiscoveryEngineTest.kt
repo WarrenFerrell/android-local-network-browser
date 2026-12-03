@@ -113,6 +113,33 @@ class DiscoveryEngineTest {
     }
 
     @Test
+    fun dhcpWithoutAGatewayKeepsTheRespondingPortWhenAnotherPortStalls() = runTest {
+        val harness = harness(cacheKey = null, gateway = null, dhcp = "192.168.1.2")
+        val workingUrl = "http://192.168.1.2:9999/"
+        harness.responses[workingUrl] = ok()
+        harness.probeDelay = { url -> if (url.port == 443) delay(10.seconds) }
+
+        val outcome = harness.engine(stage = 50.milliseconds).discover(useCache = true) as DiscoveryOutcome.Results
+
+        assertEquals(DiscoveryStage.DHCP, outcome.stage)
+        assertEquals(workingUrl, outcome.urls.single().url.canonical())
+        assertTrue(harness.trace.any { it.startsWith("GATEWAY: no usable address") })
+        assertTrue(harness.trace.any { it == "DHCP $workingUrl: HTTP 200" })
+        assertTrue(harness.trace.any { it.startsWith("DHCP: 1 verified server") && "timed out" in it })
+    }
+
+    @Test
+    fun dhcpFailureShowsThatTheAddressWasTried() = runTest {
+        val harness = harness(cacheKey = null, gateway = null, dhcp = "192.168.1.2")
+        val url = "http://192.168.1.2:9999/"
+        harness.responses[url] = ProbeResponse(failure = ProbeFailure.TIMEOUT)
+
+        assertTrue(harness.engine().discover(useCache = true) is DiscoveryOutcome.NeedsManual)
+        assertTrue(harness.trace.any { it == "DHCP: checking 192.168.1.2" })
+        assertTrue(harness.trace.any { it == "DHCP $url: timeout" })
+    }
+
+    @Test
     fun identicalGatewayAndDhcpAreNotProbedTwice() = runTest {
         val harness = harness(gateway = "192.168.1.1", dhcp = "192.168.1.1")
         harness.responses["http://192.168.1.1/"] = ok()
@@ -206,6 +233,7 @@ class DiscoveryEngineTest {
         private val ports = listOf(SchemePort("http", 80), SchemePort("https", 443), SchemePort("http", 9999))
         val cache = MemoryCache()
         val probed = mutableListOf<String>()
+        val trace = mutableListOf<String>()
         val resolutions = mutableMapOf<String, List<String>>()
         val responses = mutableMapOf<String, ProbeResponse>()
         var servicesResult = emptyList<AdvertisedEndpoint>()
@@ -213,6 +241,7 @@ class DiscoveryEngineTest {
         var current = true
         var defaultProbe = ProbeResponse(failure = ProbeFailure.UNREACHABLE)
         var beforeProbe: () -> Unit = {}
+        var probeDelay: suspend (HttpUrl) -> Unit = {}
         var services: suspend () -> List<AdvertisedEndpoint> = { servicesResult }
         val snapshot = NetworkSnapshot(
             generation = 1,
@@ -240,6 +269,7 @@ class DiscoveryEngineTest {
                 override suspend fun probe(url: HttpUrl): ProbeResponse {
                     beforeProbe()
                     probed += url.canonical()
+                    probeDelay(url)
                     return responses[url.canonical()] ?: defaultProbe
                 }
             },
@@ -247,6 +277,7 @@ class DiscoveryEngineTest {
             stageTimeout = stage,
             overallTimeout = overall,
             isCurrent = { current },
+            trace = { trace.add(it) },
         )
     }
 

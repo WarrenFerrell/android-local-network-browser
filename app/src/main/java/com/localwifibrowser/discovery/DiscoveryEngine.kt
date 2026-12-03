@@ -6,14 +6,13 @@ import com.localwifibrowser.net.NetworkSnapshot
 import com.localwifibrowser.net.canonicalIp
 import com.localwifibrowser.net.isIpLiteral
 import com.localwifibrowser.net.sameIp
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
 
 enum class DiscoveryStage {
@@ -95,39 +94,40 @@ class DiscoveryEngine(
     private val stageTimeout: Duration,
     private val overallTimeout: Duration,
     private val isCurrent: () -> Boolean,
+    private val trace: (String) -> Unit = {},
 ) {
     suspend fun discover(useCache: Boolean): DiscoveryOutcome = guarded {
-        withTimeout(overallTimeout) {
+        withTimeoutOrNull(overallTimeout) {
             if (useCache) {
                 val cached = verifyCache()
-                if (cached != null) return@withTimeout cached
+                if (cached != null) return@withTimeoutOrNull cached
             }
             val advertised = verifyAdvertised()
-            if (advertised != null) return@withTimeout advertised
+            if (advertised != null) return@withTimeoutOrNull advertised
             val named = verifyReverseNames()
-            if (named != null) return@withTimeout named
+            if (named != null) return@withTimeoutOrNull named
             val gateway = verifyAddress(snapshot.gateway, DiscoveryStage.GATEWAY)
-            if (gateway != null) return@withTimeout gateway
-            if (snapshot.dhcp != null && !sameIp(snapshot.dhcp, snapshot.gateway.orEmpty())) {
+            if (gateway != null) return@withTimeoutOrNull gateway
+            if (snapshot.dhcp != null && snapshot.gateway != null && sameIp(snapshot.dhcp, snapshot.gateway)) {
+                trace("DHCP: same address as the gateway (already checked)")
+            } else {
                 val dhcp = verifyAddress(snapshot.dhcp, DiscoveryStage.DHCP)
-                if (dhcp != null) return@withTimeout dhcp
+                if (dhcp != null) return@withTimeoutOrNull dhcp
             }
             DiscoveryOutcome.NeedsManual("No server found automatically. Enter the address and tap Go.")
-        }
+        } ?: DiscoveryOutcome.NeedsManual("Automatic discovery timed out. Enter the address and tap Go.")
     }
 
     private suspend fun verifyCache(): DiscoveryOutcome.Results? {
-        val key = snapshot.cacheKey ?: return null
-        return stageOrNull {
-            val saved = cache.read(key) ?: return@stageOrNull null
-            val url = HttpUrl.parse(saved) ?: return@stageOrNull null
-            val verified = validate(url, DiscoveryStage.CACHE, depth = 0) ?: return@stageOrNull null
-            DiscoveryOutcome.Results(listOf(verified), DiscoveryStage.CACHE)
+        val key = snapshot.cacheKey ?: run {
+            trace("CACHE: Wi-Fi identity unavailable")
+            return null
         }
+        return finishStage(DiscoveryStage.CACHE) { listOfNotNull(cache.read(key)?.let { HttpUrl.parse(it) }) }
     }
 
-    private suspend fun verifyAdvertised(): DiscoveryOutcome.Results? = stageOrNull {
-        val candidates = services.discover().flatMap { endpoint ->
+    private suspend fun verifyAdvertised(): DiscoveryOutcome.Results? = finishStage(DiscoveryStage.ADVERTISED) {
+        services.discover().flatMap { endpoint ->
             if (endpoint.port !in NetworkProtocol.MIN_PORT..NetworkProtocol.MAX_PORT) return@flatMap emptyList()
             buildList {
                 if (!endpoint.hostIsLiteral()) add(HttpUrl(endpoint.scheme, endpoint.host.normalizedHost(), endpoint.port, "/"))
@@ -137,15 +137,13 @@ class DiscoveryEngine(
                 }
             }
         }
-        finishStage(candidates, DiscoveryStage.ADVERTISED)
     }
 
-    private suspend fun verifyReverseNames(): DiscoveryOutcome.Results? = stageOrNull {
+    private suspend fun verifyReverseNames(): DiscoveryOutcome.Results? = finishStage(DiscoveryStage.REVERSE) {
         val addresses = listOfNotNull(snapshot.gateway, snapshot.dhcp)
             .mapNotNull { canonicalIp(it) }
             .distinct()
-        if (addresses.isEmpty()) return@stageOrNull null
-        val candidates = reverse.lookupAll(addresses)
+        reverse.lookupAll(addresses)
             .map { it.copy(name = it.name.normalizedHost()) }
             .filter { name ->
                 name.name.isNotEmpty() &&
@@ -154,45 +152,59 @@ class DiscoveryEngine(
             }
             .sortedByDescending { it.name.endsWith(".local") }
             .flatMap { name -> ports.map { port -> HttpUrl(port.scheme, name.name, port.port, "/") } }
-        finishStage(candidates, DiscoveryStage.REVERSE)
     }
 
     private suspend fun verifyAddress(address: String?, stage: DiscoveryStage): DiscoveryOutcome.Results? {
-        val literal = address?.let(::canonicalIp) ?: return null
-        if (!snapshot.allows(literal)) return null
-        return stageOrNull {
-            finishStage(ports.map { HttpUrl(it.scheme, literal, it.port, "/") }, stage)
+        val literal = address?.let(::canonicalIp)
+        if (literal == null) {
+            trace("$stage: no usable address supplied by Android")
+            return null
         }
+        trace("$stage: checking $literal")
+        return finishStage(stage) { ports.map { HttpUrl(it.scheme, literal, it.port, "/") } }
     }
 
-    private suspend fun finishStage(candidates: List<HttpUrl>, stage: DiscoveryStage): DiscoveryOutcome.Results? {
+    private suspend fun finishStage(
+        stage: DiscoveryStage, candidates: suspend () -> List<HttpUrl>,
+    ): DiscoveryOutcome.Results? {
         checkCurrent()
-        val unique = LinkedHashMap<String, HttpUrl>()
-        candidates.forEach { unique.putIfAbsent(it.canonical(), it) }
-        val verified = coroutineScope {
-            unique.values.map { candidate ->
-                async { validate(candidate, stage, depth = 0) }
-            }.awaitAll().filterNotNull()
-        }
-        val deduped = dedupe(verified)
-        if (deduped.isEmpty()) return null
+        val verified = ConcurrentLinkedQueue<VerifiedUrl>()
+        val completed = withTimeoutOrNull(stageTimeout) {
+            coroutineScope {
+                candidates().distinctBy(HttpUrl::canonical).forEach { candidate ->
+                    launch { validate(candidate, stage, depth = 0)?.let(verified::add) }
+                }
+            }
+            true
+        } == true
         checkCurrent()
-        return DiscoveryOutcome.Results(deduped, stage)
+        // A silent port or service must not erase the results that already responded.
+        val deduped = dedupe(verified.toList())
+        val summary = if (deduped.isEmpty()) "no verified server" else "${deduped.size} verified server(s)"
+        trace("$stage: $summary${if (completed) "" else " before the stage timed out"}")
+        return deduped.takeIf { it.isNotEmpty() }?.let { DiscoveryOutcome.Results(it, stage) }
     }
 
     private suspend fun validate(url: HttpUrl, stage: DiscoveryStage, depth: Int): VerifiedUrl? {
         checkCurrent()
         val addresses = resolveAddresses(url.host)
-        if (addresses.isEmpty() || !addresses.all(snapshot::allows)) return null
+        if (addresses.isEmpty() || !addresses.all(snapshot::allows)) {
+            val reason = if (addresses.isEmpty()) "name not resolved on Wi-Fi" else "outside selected Wi-Fi"
+            trace("$stage ${url.canonical()}: $reason")
+            return null
+        }
         val response = try {
             probe.probe(url)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            trace("$stage ${url.canonical()}: probe failed")
             return null
         }
         checkCurrent()
         val status = response.httpStatus
+        val result = response.failure?.name?.lowercase() ?: status?.let { "HTTP $it" } ?: "no HTTP response"
+        trace("$stage ${url.canonical()}: $result")
         if (response.failure != null || status == null || status !in NetworkProtocol.Http.STATUS_CODES) return null
         if (status in NetworkProtocol.Http.REDIRECT_STATUS_CODES) {
             if (depth >= AppConfig.Discovery.MAX_REDIRECTS) return null
@@ -220,17 +232,8 @@ class DiscoveryEngine(
     private suspend fun ReverseNameSource.lookupAll(addresses: List<String>): List<ReverseName> =
         addresses.flatMap { address -> lookup(address) }
 
-    private suspend fun <T> stageOrNull(block: suspend () -> T): T? {
-        checkCurrent()
-        return try {
-            withTimeout(stageTimeout) { block() }
-        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            null
-        }
-    }
-
-    private fun checkCurrent() {
+    private suspend fun checkCurrent() {
+        currentCoroutineContext().ensureActive()
         if (!isCurrent()) throw StaleDiscovery()
     }
 
@@ -240,9 +243,6 @@ class DiscoveryEngine(
             if (!isCurrent()) DiscoveryOutcome.Cancelled else outcome
         } catch (_: StaleDiscovery) {
             DiscoveryOutcome.Cancelled
-        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-            if (!isCurrent() || !currentCoroutineContext().isActive) throw timeout
-            DiscoveryOutcome.NeedsManual("Automatic discovery timed out. Enter the address and tap Go.")
         } catch (cancelled: CancellationException) {
             throw cancelled
         }

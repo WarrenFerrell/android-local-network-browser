@@ -21,6 +21,7 @@ internal object AppConfig {
     }
 
     object Discovery {
+        const val DIAGNOSTIC_LOG_LIMIT = 16
         const val STAGE_TIMEOUT_MS = 6_000L
         const val TOTAL_TIMEOUT_MS = 24_000L
         const val MAX_REDIRECTS = 2

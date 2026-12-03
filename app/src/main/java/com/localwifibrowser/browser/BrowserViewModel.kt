@@ -74,6 +74,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var permissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN
     private var routingDescription = "Routing has not been configured."
     private var discoveryDescription = "Waiting for Wi-Fi."
+    private val discoveryLog = ArrayDeque<String>()
     private val transportLog = ArrayDeque<String>()
 
     init {
@@ -175,6 +176,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         session = next
         discovery?.cancel()
         slowLoad?.cancel()
+        discoveryLog.clear()
         discoveryToken += 1
         val permissionBlocked = !permissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
         if (next == null || !permissionGranted) {
@@ -213,17 +215,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val token = ++discoveryToken
         val expected = current.snapshot.generation
         discovery?.cancel()
+        discoveryLog.clear()
         discovery = viewModelScope.launch {
+            discoveryDescription = "Discovery in progress."
             update(
                 ui.value.copy(
                     status = if (useCache) "Revalidating the saved server for this Wi-Fi network…"
                     else "Rediscovering local web servers…",
                     choices = emptyList(),
+                    diagnostics = diagnostics(),
                 ),
             )
             val backend = backend(current)
             try {
-                val outcome = engine(current, backend).discover(useCache)
+                val outcome = engine(current, backend) { entry ->
+                    if (still(token, expected)) {
+                        discoveryLog.addLast(entry)
+                        while (discoveryLog.size > AppConfig.Discovery.DIAGNOSTIC_LOG_LIMIT) discoveryLog.removeFirst()
+                        refreshDiagnostics()
+                    }
+                }.discover(useCache)
                 if (!still(token, expected)) return@launch
                 apply(outcome)
             } finally {
@@ -285,7 +296,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         current.snapshot.interfaceName,
     )
 
-    private fun engine(current: WifiSession, backend: AndroidDiscoveryBackend) = DiscoveryEngine(
+    private fun engine(current: WifiSession, backend: AndroidDiscoveryBackend, trace: (String) -> Unit) = DiscoveryEngine(
         snapshot = current.snapshot,
         cache = urls,
         services = backend,
@@ -296,6 +307,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         stageTimeout = AppConfig.Discovery.STAGE_TIMEOUT_MS.milliseconds,
         overallTimeout = AppConfig.Discovery.TOTAL_TIMEOUT_MS.milliseconds,
         isCurrent = { session?.snapshot?.generation == current.snapshot.generation },
+        trace = trace,
     )
 
     private fun still(token: Long, generation: Long): Boolean =
@@ -331,6 +343,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             appendLine("Multicast DNS: ${if (snapshot?.interfaceName.isNullOrBlank()) "skipped, no interface name" else "available"}")
             appendLine("Preferred ports: ${preferredPorts()}")
             appendLine("Discovery: $discoveryDescription")
+            if (discoveryLog.isNotEmpty()) {
+                appendLine("Discovery probes:")
+                discoveryLog.forEach { appendLine("  $it") }
+            }
             appendLine("Routing: $routingDescription")
             appendLine("Reachability and tunnel log:")
             if (transportLog.isEmpty()) appendLine("  none observed") else transportLog.forEach { appendLine("  $it") }
