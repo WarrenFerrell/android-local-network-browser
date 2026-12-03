@@ -5,6 +5,9 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -12,6 +15,62 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LoopbackProxyTest {
+    @Test
+    fun keepsHttpRequestSocketOpenUntilTheOriginResponds() {
+        val response = throughHttpOrigin { socket ->
+            val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+            assertEquals("GET / HTTP/1.1", input.readLine())
+            while (true) {
+                val line = input.readLine() ?: error("Origin did not receive complete headers")
+                if (line.isEmpty()) break
+            }
+            // Simulate an origin that abandons the request when its peer sends a FIN.
+            socket.soTimeout = 200
+            try {
+                if (input.read() == -1) return@throughHttpOrigin
+                error("Unexpected GET body")
+            } catch (_: SocketTimeoutException) {
+                socket.getOutputStream().write(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray(),
+                )
+            }
+        }
+        assertTrue(response, response.startsWith("HTTP/1.1 200") && response.endsWith("\r\n\r\nok"))
+    }
+
+    @Test
+    fun reportsAnOriginThatClosesWithoutAResponse() {
+        val response = throughHttpOrigin { socket ->
+            val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+            while (!input.readLine().isNullOrEmpty()) Unit
+        }
+        assertTrue(response, response.startsWith("HTTP/1.1 502") && response.contains("closed without responding"))
+    }
+
+    private fun throughHttpOrigin(origin: (Socket) -> Unit): String {
+        val loopback = InetAddress.getLoopbackAddress()
+        return ServerSocket(0, 1, loopback).use { server ->
+            server.soTimeout = 3_000
+            val fixture = FutureTask {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    origin(socket)
+                }
+            }
+            Thread(fixture).apply { isDaemon = true }.start()
+            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+                proxy.start()
+                val response = Socket("127.0.0.1", proxy.port).use { client ->
+                    client.soTimeout = 3_000
+                    client.getOutputStream().write("GET http://device.local/ HTTP/1.1\r\nHost: device.local\r\n\r\n".toByteArray())
+                    client.getInputStream().readBytes().toString(Charsets.US_ASCII)
+                }
+                fixture.get(3, TimeUnit.SECONDS)
+                response
+            }
+        }
+    }
+
     @Test
     fun forwardsHttpAndRejectsDestinationBeforeConnecting() {
         val accepted = AtomicInteger()

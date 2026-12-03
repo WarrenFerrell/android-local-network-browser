@@ -20,6 +20,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -314,12 +315,29 @@ class BrowserActivity : ComponentActivity() {
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
             val message = "HTTPS certificate or hostname validation failed."
-            status.text = message
+            if (view === webView && error.url == view.url) {
+                model.reportPageResult(loadedToken, error.url, message)
+            }
             model.noteTransport(message)
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            if (view === webView) model.reportPageResult(loadedToken, url)
+        }
+
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+            if (view !== webView || !request.isForMainFrame) return
+            val reason = response.reasonPhrase.orEmpty()
+            val message = "HTTP ${response.statusCode}: $reason"
+            model.reportPageResult(loadedToken, request.url.toString(), message)
+            model.noteTransport("$message (${request.url})")
+        }
+
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
-            if (request.isForMainFrame) status.text = "The page could not be loaded over Wi-Fi."
+            if (view !== webView) return
+            if (request.isForMainFrame) {
+                model.reportPageResult(loadedToken, request.url.toString(), "Page load failed: ${error.description}")
+            }
             model.noteTransport("Load error for ${request.url}: ${error.description}")
         }
     }

@@ -2,6 +2,23 @@
 
 A native Android browser that finds web servers on the selected Wi-Fi network and keeps page, resource, and WebSocket traffic on that network. Cellular stays available to other apps. The app does not scan arbitrary subnets or ports, and it does not require a hardcoded SSID, hostname, or address.
 
+## Install on your Android phone
+
+The installer is **`LocalWiFiBrowser.apk`**. On your computer, open the project folder in File Explorer, then open the `dist` folder. The full path inside the project is `dist\LocalWiFiBrowser.apk`.
+
+The APK is built locally and isn't included in Git. If the file is missing, follow [Build and signing](#build-and-signing) below to create it.
+
+1. Plug your Android phone (Android 8 or newer) into your computer with a USB cable and unlock it.
+2. On the phone, tap the USB notification and choose **File transfer**.
+3. On the computer, open your phone in File Explorer and copy `LocalWiFiBrowser.apk` into the phone's **Download** folder.
+4. On the phone, open **Files → Downloads** and tap `LocalWiFiBrowser.apk`.
+5. If Android blocks the install, tap **Settings**, turn on **Allow from this source** for the Files app, then go back. Tap **Install**.
+6. Tap **Open**. Connect to the same Wi-Fi as the device you want to reach. If the app asks for local network access, tap **Allow**.
+
+The app looks for local web pages automatically. If it doesn't find yours, tap **Rediscover** or enter the page's address and tap **Go**.
+
+To update an existing copy, replace the APK in your phone's Downloads with the new one and tap it again. Choose **Update** if prompted; you don't need to uninstall the app.
+
 Application ID: `com.localwifibrowser`. Minimum SDK 26, compile and target SDK 37.
 
 ## Architecture
@@ -63,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 The script keeps the release identity outside the repo, at `%USERPROFILE%\.localwifibrowser\release.keystore`. The matching passwords live only in `%USERPROFILE%\.localwifibrowser\signing.properties`, which the script copies to the gitignored `keystore.properties`. If the keystore is present but that properties file is missing, the script stops instead of minting a new identity. Do not commit the keystore or either properties file.
 
-The signed universal APK is copied to `dist\LocalWiFiBrowser.apk`. `*.apk` is gitignored, so that copy stays local. Install it with:
+The signed universal APK is copied to `dist\LocalWiFiBrowser.apk`. To install from the command line instead, run this from the project folder with `adb` available and USB debugging enabled on your phone:
 
 ```powershell
 adb install -r dist\LocalWiFiBrowser.apk
@@ -81,10 +98,11 @@ The emulator check is separate from `build.ps1`. With an API 37 emulator booted:
 
 These checks ran on this machine:
 
-- JVM tests: 28 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, `.local` ordering, gateway and DHCP fallback, configured port pairs, manual entry, cache isolation, cancellation, redirect policy, and proxy forwarding, rejection, and teardown.
+- JVM tests: 30 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, `.local` ordering, gateway and DHCP fallback, configured port pairs, manual entry, cache isolation, cancellation, redirect policy, and proxy forwarding, empty origin responses, rejection, and teardown.
 - `:app:lintDebug`.
 - API 37 emulator `Medium_Phone_API_37.0`: the `:browser` process starts, and the address bar and Rediscover control are present without a filled-in server URL. The test grants `ACCESS_LOCAL_NETWORK` before launch.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.0` (code 1), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- Signed update on the API 37 emulator: a local HTTP fixture reproduced `ERR_EMPTY_RESPONSE` on 1.0.0 and loaded successfully on 1.0.1. A fixture that really closes without replying shows HTTP 502 instead of reporting that the page opened.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.1` (code 2), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

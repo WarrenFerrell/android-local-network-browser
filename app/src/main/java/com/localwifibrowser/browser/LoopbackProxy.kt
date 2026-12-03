@@ -115,11 +115,11 @@ class LoopbackProxy(
         if (port !in 1..65535) throw DestinationRejectedException("Invalid port")
         val path = (uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/") +
             (uri.rawQuery?.let { "?$it" } ?: "")
-        val upstream = open(uri.host, port)
         if (header.value("Transfer-Encoding") != null) {
             writeStatus(client, 411, "Chunked uploads are not supported")
             return
         }
+        val upstream = open(uri.host, port)
         val upgrade = header.value("Upgrade") != null
         val origin = buildString {
             append(request.method).append(' ').append(path).append(" HTTP/1.1\r\n")
@@ -132,21 +132,49 @@ class LoopbackProxy(
             append(if (upgrade) "Connection: Upgrade\r\n" else "Connection: close\r\n")
             append("\r\n")
         }
-        val upstreamOutput = upstream.getOutputStream()
-        upstreamOutput.write(ascii(origin))
-        val length = header.value("Content-Length")?.toLongOrNull() ?: 0L
-        if (length > 0) copyExactly(input, upstreamOutput, length)
-        upstreamOutput.flush()
-        client.soTimeout = 0
-        upstream.soTimeout = 0
-        if (upgrade) {
-            events("WebSocket upgrade to ${uri.host}:$port")
-            relay(client, upstream)
-        } else {
-            runCatching { upstream.shutdownOutput() }
-            copyUntilEof(upstream.getInputStream(), client.getOutputStream())
+        var relaying = false
+        try {
+            val upstreamOutput = upstream.getOutputStream()
+            upstreamOutput.write(ascii(origin))
+            val length = header.value("Content-Length")?.toLongOrNull() ?: 0L
+            if (length > 0) copyExactly(input, upstreamOutput, length)
+            upstreamOutput.flush()
+            if (upgrade) {
+                client.soTimeout = 0
+                upstream.soTimeout = 0
+                events("WebSocket upgrade to ${uri.host}:$port")
+                relay(client, upstream)
+                relaying = true
+            } else {
+                forwardResponse(client, upstream, request.target)
+            }
+        } finally {
+            if (!relaying) closeQuietly(upstream)
+        }
+    }
+
+    private fun forwardResponse(client: Socket, upstream: Socket, target: String) {
+        // HTTP request framing already marks the end of the request. A TCP FIN here
+        // can make the origin discard the request before it sends its response.
+        upstream.soTimeout = RESPONSE_TIMEOUT_MS
+        val input = upstream.getInputStream()
+        val buffer = ByteArray(8192)
+        val count = input.read(buffer)
+        if (count < 0) {
+            events("The local server closed without responding to $target")
+            writeStatus(client, 502, "The local server closed without responding")
+            return
+        }
+        try {
+            val output = client.getOutputStream()
+            output.write(buffer, 0, count)
+            input.copyTo(output)
+            output.flush()
+        } catch (error: IOException) {
+            // A response has already started. Do not append a second HTTP status.
+            events("Response interrupted for $target: ${error.message ?: error.javaClass.simpleName}")
+        } finally {
             closeQuietly(client)
-            closeQuietly(upstream)
         }
     }
 
@@ -162,11 +190,13 @@ class LoopbackProxy(
     }
 
     private fun track(socket: Socket) {
-        if (!running.get()) {
-            closeQuietly(socket)
-            throw SocketException("Proxy is closed")
+        synchronized(sockets) {
+            if (!running.get()) {
+                closeQuietly(socket)
+                throw SocketException("Proxy is closed")
+            }
+            sockets += socket
         }
-        sockets += socket
     }
 
     private data class RequestLine(val method: String, val target: String)
@@ -269,6 +299,7 @@ class LoopbackProxy(
 
     private fun closeQuietly(socket: Socket) {
         runCatching { socket.close() }
+        sockets.remove(socket)
     }
 
     private fun closeQuietly(serverSocket: ServerSocket) {
@@ -278,6 +309,7 @@ class LoopbackProxy(
     private companion object {
         const val MAX_HEADER_BYTES = 16 * 1024
         const val HEADER_TIMEOUT_MS = 10_000
+        const val RESPONSE_TIMEOUT_MS = 30_000
         val CR = '\r'.code.toByte()
         val LF = '\n'.code.toByte()
         val SAFE_METHODS = setOf("GET", "HEAD", "OPTIONS")

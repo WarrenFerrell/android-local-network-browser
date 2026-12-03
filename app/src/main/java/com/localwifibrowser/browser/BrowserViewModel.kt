@@ -98,7 +98,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun choose(url: String) {
         val parsed = HttpUrl.parse(url) ?: return
         session?.snapshot?.cacheKey?.let { urls.write(it, parsed.canonical()) }
-        navigate(parsed.canonical(), "Opened ${parsed.canonical()}")
+        navigate(parsed.canonical())
     }
 
     fun savePorts(raw: String): String {
@@ -123,6 +123,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             while (transportLog.size > 8) transportLog.removeFirst()
             refreshDiagnostics()
         }
+    }
+
+    fun reportPageResult(token: Long, url: String, failure: String? = null) {
+        val current = ui.value
+        val navigation = current.navigation ?: return
+        if (navigation.token != token) return
+        val opening = current.status == openingStatus(navigation.url)
+        if (!opening && (failure == null || !current.status.startsWith("Opened "))) return
+        update(current.copy(status = failure ?: "Opened $url"))
     }
 
     private fun onSession(generation: Long, next: WifiSession?) {
@@ -198,7 +207,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (urls.size == 1) {
                     val saved = urls.first()
                     session?.snapshot?.cacheKey?.let { key -> this.urls.write(key, saved) }
-                    navigate(saved, "Opened $saved")
+                    navigate(saved)
                 } else {
                     update(ui.value.copy(status = "Multiple local servers responded. Choose one.", choices = urls))
                 }
@@ -207,18 +216,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshDiagnostics()
     }
 
-    private fun navigate(url: String, status: String) {
+    private fun navigate(url: String) {
         val generation = session?.snapshot?.generation ?: return
         navigationToken += 1
         update(
             ui.value.copy(
-                status = status,
+                status = openingStatus(url),
                 navigation = Navigation(url, navigationToken, generation),
                 choices = ui.value.choices,
             ),
         )
         refreshDiagnostics()
     }
+
+    private fun openingStatus(url: String) = "Opening $url…"
 
     private fun backend(current: WifiSession) = AndroidDiscoveryBackend(
         getApplication(),
