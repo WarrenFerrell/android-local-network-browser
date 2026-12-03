@@ -19,10 +19,13 @@ import java.net.UnknownHostException
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class DestinationRejectedException(message: String) : IOException(message)
 
@@ -44,6 +47,9 @@ class LoopbackProxy(
     private val workers = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "local-wifi-proxy").apply { isDaemon = true }
     }
+    private val tunnelTimers = ScheduledThreadPoolExecutor(1) { runnable ->
+        Thread(runnable, "local-wifi-tunnel-cleanup").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
     val port: Int = server.localPort
 
     fun start() {
@@ -54,14 +60,20 @@ class LoopbackProxy(
                 } catch (_: IOException) {
                     break
                 }
-                client.soTimeout = Browser.PROXY_HEADER_TIMEOUT_MS
-                track(client)
-                workers.execute {
-                    try {
-                        handle(client)
-                    } catch (_: IOException) {
-                        closeQuietly(client)
+                try {
+                    client.soTimeout = Browser.PROXY_HEADER_TIMEOUT_MS
+                    track(client)
+                    workers.execute {
+                        try {
+                            handle(client)
+                        } catch (_: IOException) {
+                            closeQuietly(client)
+                        }
                     }
+                } catch (_: IOException) {
+                    closeQuietly(client)
+                } catch (_: RejectedExecutionException) {
+                    closeQuietly(client)
                 }
             }
         }
@@ -70,11 +82,16 @@ class LoopbackProxy(
     override fun close() {
         if (!running.compareAndSet(true, false)) return
         closeQuietly(server)
+        retireBrowserConnections()
+        workers.shutdownNow()
+        tunnelTimers.shutdownNow()
+    }
+
+    /** A new explicit navigation must not share live sockets with the old page. */
+    fun retireBrowserConnections() {
         synchronized(sockets) {
             sockets.toList().forEach(::closeQuietly)
-            sockets.clear()
         }
-        workers.shutdownNow()
     }
 
     private fun handle(client: Socket) {
@@ -108,7 +125,7 @@ class LoopbackProxy(
     private fun tunnel(client: Socket, target: String) {
         val (host, port) = splitAuthority(target) ?: throw DestinationRejectedException("Invalid tunnel target")
         events("Opening tunnel to $host:$port")
-        val upstream = open(host, port)
+        val upstream = open(client, host, port)
         var relaying = false
         try {
             client.soTimeout = 0
@@ -158,7 +175,7 @@ class LoopbackProxy(
             append("\r\n")
         }
         if (upgrade) {
-            val upstream = open(uri.host, port)
+            val upstream = open(client, uri.host, port)
             var relaying = false
             try {
                 sendRequest(input, upstream, origin, length)
@@ -198,7 +215,7 @@ class LoopbackProxy(
                 }
             }
             if (lifetime.isDisconnected()) return
-            val upstream = open(uri.host, port)
+            val upstream = open(client, uri.host, port)
             try {
                 if (!lifetime.attach(upstream)) return
                 sendRequest(input, upstream, origin, length)
@@ -384,34 +401,52 @@ class LoopbackProxy(
         throw IOException("HTTP line exceeds the configured limit")
     }
 
-    private fun open(host: String, port: Int): Socket {
+    private fun open(client: Socket, host: String, port: Int): Socket {
+        if (client.isClosed) throw SocketException("Browser connection was closed")
         val upstream = connectUpstream(host, port)
-        track(upstream)
+        synchronized(sockets) {
+            if (client.isClosed) {
+                closeQuietly(upstream)
+                throw SocketException("Browser connection was closed")
+            }
+            track(upstream)
+        }
         return upstream
     }
 
     private fun relay(first: Socket, second: Socket) {
         val directions = AtomicInteger(RELAY_DIRECTIONS)
+        val drainTimer = AtomicReference<ScheduledFuture<*>?>()
+        val finished = AtomicBoolean(false)
+        fun finish() {
+            if (!finished.compareAndSet(false, true)) return
+            drainTimer.getAndSet(null)?.cancel(false)
+            closeQuietly(first)
+            closeQuietly(second)
+        }
         fun pump(source: Socket, destination: Socket) = Runnable {
             try {
                 source.getInputStream().copyTo(destination.getOutputStream(), Browser.PROXY_BUFFER_BYTES)
                 destination.shutdownOutput()
-            } catch (_: IOException) {
-                closeQuietly(first)
-                closeQuietly(second)
-            } finally {
                 if (directions.decrementAndGet() == 0) {
-                    closeQuietly(first)
-                    closeQuietly(second)
+                    finish()
+                } else {
+                    // A normal half-close may be followed by final TLS bytes, but a
+                    // silent peer must not retain this tunnel indefinitely.
+                    val timer = tunnelTimers.schedule(::finish, Browser.PROXY_TUNNEL_DRAIN_MS, TimeUnit.MILLISECONDS)
+                    if (!drainTimer.compareAndSet(null, timer) || finished.get()) timer.cancel(false)
                 }
+            } catch (_: IOException) {
+                finish()
+            } catch (_: RejectedExecutionException) {
+                finish()
             }
         }
         try {
             workers.execute(pump(first, second))
             workers.execute(pump(second, first))
         } catch (_: RejectedExecutionException) {
-            closeQuietly(first)
-            closeQuietly(second)
+            finish()
         }
     }
 

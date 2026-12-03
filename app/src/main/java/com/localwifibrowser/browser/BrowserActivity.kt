@@ -294,7 +294,10 @@ class BrowserActivity : ComponentActivity() {
         val navigation = state.navigation ?: return
         if (!proxyReady || navigation.generation != routedGeneration || navigation.token == loadedToken) return
         val view = webView ?: return
-        if (loadedToken != Long.MIN_VALUE) view.stopLoading()
+        if (loadedToken != Long.MIN_VALUE) {
+            view.stopLoading()
+            proxy?.retireBrowserConnections()
+        }
         loadedToken = navigation.token
         address.setText(navigation.url)
         if (navigation.isReload) {

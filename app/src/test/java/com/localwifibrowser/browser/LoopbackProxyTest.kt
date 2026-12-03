@@ -274,6 +274,60 @@ class LoopbackProxyTest {
     }
 
     @Test
+    fun navigationRetiresPreviousTunnelsBeforeTwoSuccessiveReloads() {
+        val loopback = InetAddress.getLoopbackAddress()
+        ServerSocket(0, 1, loopback).use { server ->
+            server.soTimeout = TEST_SOCKET_TIMEOUT_MS
+            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+                proxy.start()
+                repeat(3) { round ->
+                    Socket("127.0.0.1", proxy.port).use { client ->
+                        client.soTimeout = CANCEL_CLOSE_TIMEOUT_MS
+                        client.getOutputStream().write(
+                            "CONNECT device.local:9999 HTTP/1.1\r\nHost: device.local:9999\r\n\r\n".toByteArray(),
+                        )
+                        server.accept().use { upstream ->
+                            upstream.soTimeout = CANCEL_CLOSE_TIMEOUT_MS
+                            assertTrue(readRequest(client).startsWith("HTTP/1.1 200"))
+                            client.getOutputStream().write(round)
+                            assertEquals(round, upstream.getInputStream().read())
+                            proxy.retireBrowserConnections()
+                            assertEquals(-1, upstream.getInputStream().read())
+                            assertEquals(-1, client.getInputStream().read())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun halfClosedTunnelDrainsFinalBytesButDoesNotWaitForeverForAnotherFin() {
+        val loopback = InetAddress.getLoopbackAddress()
+        ServerSocket(0, 1, loopback).use { server ->
+            server.soTimeout = TEST_SOCKET_TIMEOUT_MS
+            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+                proxy.start()
+                Socket("127.0.0.1", proxy.port).use { client ->
+                    client.soTimeout = (Browser.PROXY_TUNNEL_DRAIN_MS + CANCEL_CLOSE_TIMEOUT_MS).toInt()
+                    client.getOutputStream().write(
+                        "CONNECT device.local:9999 HTTP/1.1\r\nHost: device.local:9999\r\n\r\n".toByteArray(),
+                    )
+                    server.accept().use { upstream ->
+                        upstream.soTimeout = CANCEL_CLOSE_TIMEOUT_MS
+                        assertTrue(readRequest(client).startsWith("HTTP/1.1 200"))
+                        client.shutdownOutput()
+                        assertEquals(-1, upstream.getInputStream().read())
+                        upstream.getOutputStream().write(9)
+                        assertEquals(9, client.getInputStream().read())
+                        assertEquals(-1, client.getInputStream().read())
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun closeReleasesTheListener() {
         val proxy = LoopbackProxy({ _, _ -> error("not used") })
         proxy.start()

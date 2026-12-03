@@ -16,6 +16,7 @@ internal object AppConfig {
         const val PROXY_FIRST_RESPONSE_TIMEOUT_MS = 10_000
         const val PROXY_ORIGIN_QUEUE_TIMEOUT_MS = 2_000L
         const val PROXY_RESPONSE_TIMEOUT_MS = 30_000
+        const val PROXY_TUNNEL_DRAIN_MS = 1_000L
         const val LOG_SLOW_RESPONSE_MS = 1_000L
         const val UPSTREAM_CONNECT_BUDGET_MS = 1_500L
         const val MAX_UPSTREAM_ADDRESS_ATTEMPTS = 4
