@@ -43,7 +43,9 @@ import androidx.webkit.ProxyController
 import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewFeature
 import com.localwifibrowser.R
+import com.localwifibrowser.config.NetworkProtocol
 import com.localwifibrowser.discovery.AndroidDiscoveryBackend
+import com.localwifibrowser.discovery.defaultPortsText
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlinx.coroutines.launch
@@ -102,7 +104,7 @@ class BrowserActivity : ComponentActivity() {
         applyAwake(awake)
         applyFullscreen(fullscreen)
         setupControls(awake)
-        if (Build.VERSION.SDK_INT >= 37) requestLocalNetworkPermission(userInitiated = false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) requestLocalNetworkPermission(userInitiated = false)
         lifecycleScope.launch {
             model.state.collect { state ->
                 if (!isDestroyed) render(state)
@@ -228,7 +230,7 @@ class BrowserActivity : ComponentActivity() {
         nextProxy.start()
         proxy = nextProxy
         val config = ProxyConfig.Builder()
-            .addProxyRule("http://127.0.0.1:${nextProxy.port}")
+            .addProxyRule("http://${NetworkProtocol.LOOPBACK_IPV4}:${nextProxy.port}")
             .removeImplicitRules()
             .build()
         ProxyController.getInstance().setProxyOverride(config, proxyExecutor) {
@@ -244,7 +246,7 @@ class BrowserActivity : ComponentActivity() {
                 }
                 model.updateRouting(
                     "Process bind ${if (bound) "succeeded" else "was rejected"}; " +
-                        "loopback proxy 127.0.0.1:${nextProxy.port} has no direct bypass. " +
+                        "loopback proxy ${NetworkProtocol.LOOPBACK_IPV4}:${nextProxy.port} has no direct bypass. " +
                         "Upstream sockets must use a Wi-Fi source address.",
                 )
                 loadIfReady(model.state.value)
@@ -387,7 +389,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     private fun requestLocalNetworkPermission(userInitiated: Boolean) {
-        if (Build.VERSION.SDK_INT < 37) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return
         val permission = Manifest.permission.ACCESS_LOCAL_NETWORK
         if (ContextCompat.checkSelfPermission(this, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             model.setPermissionGranted(true)
@@ -406,7 +408,7 @@ class BrowserActivity : ComponentActivity() {
     private fun showSettings() {
         val input = EditText(this).apply {
             setText(model.preferredPorts())
-            hint = "http:80, https:443, http:9999"
+            hint = defaultPortsText()
             setSelection(text.length)
         }
         android.app.AlertDialog.Builder(this)
@@ -425,7 +427,9 @@ class BrowserActivity : ComponentActivity() {
         val text = TextView(this).apply {
             this.text = model.state.value.diagnostics
             setTextIsSelectable(true)
-            setPadding(32, 24, 32, 24)
+            val horizontal = resources.getDimensionPixelSize(R.dimen.diagnostics_padding_horizontal)
+            val vertical = resources.getDimensionPixelSize(R.dimen.diagnostics_padding_vertical)
+            setPadding(horizontal, vertical, horizontal, vertical)
         }
         diagnosticsView = text
         android.app.AlertDialog.Builder(this)

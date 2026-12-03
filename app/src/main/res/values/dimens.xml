@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="address_row_padding">8dp</dimen>
+    <dimen name="choice_row_padding">8dp</dimen>
+    <dimen name="status_padding_horizontal">12dp</dimen>
+    <dimen name="status_padding_bottom">4dp</dimen>
+    <dimen name="permission_button_margin_start">12dp</dimen>
+    <dimen name="diagnostics_padding_horizontal">32px</dimen>
+    <dimen name="diagnostics_padding_vertical">24px</dimen>
+</resources>

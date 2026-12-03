@@ -1,5 +1,9 @@
 package com.localwifibrowser.net
 
+import com.localwifibrowser.config.NetworkProtocol.BITS_PER_OCTET
+import com.localwifibrowser.config.NetworkProtocol.IPV4_LIMITED_BROADCAST
+import com.localwifibrowser.config.NetworkProtocol.IPV4_OCTETS
+import com.localwifibrowser.config.NetworkProtocol.OCTET_MASK
 import java.net.InetAddress
 
 data class IpPrefixRule(val address: ByteArray, val prefixLength: Int) {
@@ -9,8 +13,8 @@ data class IpPrefixRule(val address: ByteArray, val prefixLength: Int) {
         var remaining = prefixLength
         var index = 0
         while (remaining > 0 && index < address.size) {
-            val bits = minOf(8, remaining)
-            val mask = if (bits == 8) 0xFF else (0xFF shl (8 - bits)) and 0xFF
+            val bits = minOf(BITS_PER_OCTET, remaining)
+            val mask = (OCTET_MASK shl (BITS_PER_OCTET - bits)) and OCTET_MASK
             val left = address[index].toInt() and mask
             val right = candidate[index].toInt() and mask
             if (left != right) return false
@@ -46,7 +50,7 @@ data class NetworkSnapshot(
 fun wifiCacheKey(networkId: Int, bssid: String?): String? {
     if (networkId < 0 || bssid.isNullOrBlank()) return null
     val normalized = bssid.trim().lowercase()
-    if (normalized == "02:00:00:00:00:00" || normalized == "00:00:00:00:00:00") return null
+    if (normalized == REDACTED_BSSID || normalized == EMPTY_BSSID) return null
     if (!MAC_ADDRESS.matches(normalized)) return null
     return "wifi:$networkId:$normalized"
 }
@@ -66,8 +70,8 @@ fun sameIp(left: String, right: String): Boolean {
 fun isIpLiteral(value: String): Boolean {
     val host = value.trim().trim('[', ']')
     if (host.isEmpty()) return false
-    if (host.count { it == '.' } == 3) {
-        return host.split('.').all { (it.toIntOrNull() ?: -1) in 0..255 }
+    if (host.count { it == '.' } == IPV4_OCTETS - 1) {
+        return host.split('.').all { (it.toIntOrNull() ?: -1) in 0..OCTET_MASK }
     }
     if (!host.contains(':')) return false
     return host.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
@@ -87,9 +91,10 @@ private fun literalBytes(value: String): ByteArray? {
 private fun isUnusableDestination(canonical: String): Boolean {
     val bytes = literalBytes(canonical) ?: return true
     val address = InetAddress.getByAddress(bytes)
-    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isMulticastAddress) return true
-    if (canonical == "255.255.255.255" || canonical == "0.0.0.0") return true
-    return false
+    return address.isAnyLocalAddress || address.isLoopbackAddress || address.isMulticastAddress ||
+        canonical == IPV4_LIMITED_BROADCAST
 }
 
+private const val REDACTED_BSSID = "02:00:00:00:00:00"
+private const val EMPTY_BSSID = "00:00:00:00:00:00"
 private val MAC_ADDRESS = Regex("""[0-9a-f]{2}(?::[0-9a-f]{2}){5}""")

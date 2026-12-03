@@ -6,8 +6,11 @@ import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.Build.VERSION_CODES
 import android.os.CancellationSignal
 import androidx.annotation.RequiresApi
+import com.localwifibrowser.config.AppConfig
+import com.localwifibrowser.config.NetworkProtocol
 import com.localwifibrowser.net.canonicalIp
 import com.localwifibrowser.net.isIpLiteral
 import java.net.InetAddress
@@ -43,7 +46,7 @@ class AndroidDiscoveryBackend(
     }
 
     override suspend fun discover(): List<AdvertisedEndpoint> {
-        val scoped = if (Build.VERSION.SDK_INT >= 33) {
+        val scoped = if (Build.VERSION.SDK_INT >= VERSION_CODES.TIRAMISU) {
             runCatching { browseWithNsd() }.getOrDefault(emptyList())
         } else {
             emptyList()
@@ -81,11 +84,11 @@ class AndroidDiscoveryBackend(
         executor.shutdownNow()
     }
 
-    @RequiresApi(33)
+    @RequiresApi(VERSION_CODES.TIRAMISU)
     private suspend fun browseWithNsd(): List<AdvertisedEndpoint> {
         val manager = nsd ?: return emptyList()
         val found = coroutineScope {
-            listOf("_http._tcp" to "http", "_https._tcp" to "https").map { (type, scheme) ->
+            listOf(NetworkProtocol.Dns.HTTP_SERVICE to "http", NetworkProtocol.Dns.HTTPS_SERVICE to "https").map { (type, scheme) ->
                 async { scheme to listen(manager, type) }
             }.awaitAll()
         }
@@ -94,7 +97,7 @@ class AndroidDiscoveryBackend(
         }
     }
 
-    @RequiresApi(33)
+    @RequiresApi(VERSION_CODES.TIRAMISU)
     private suspend fun listen(manager: NsdManager, type: String): List<NsdServiceInfo> {
         val found = Collections.synchronizedList(mutableListOf<NsdServiceInfo>())
         val listener = object : NsdManager.DiscoveryListener {
@@ -109,16 +112,16 @@ class AndroidDiscoveryBackend(
         }
         return try {
             manager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, network, executor, listener)
-            delay(SERVICE_WAIT_MS)
+            delay(AppConfig.Discovery.NSD_BROWSE_MS)
             found.toList()
         } finally {
             runCatching { manager.stopServiceDiscovery(listener) }
         }
     }
 
-    @RequiresApi(33)
+    @RequiresApi(VERSION_CODES.TIRAMISU)
     private suspend fun resolveService(manager: NsdManager, info: NsdServiceInfo): NsdServiceInfo? =
-        withTimeoutOrNull(RESOLVE_WAIT_MS) {
+        withTimeoutOrNull(AppConfig.Discovery.NSD_RESOLVE_MS) {
         suspendCancellableCoroutine { continuation ->
             val listener = object : NsdManager.ResolveListener {
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
@@ -126,12 +129,13 @@ class AndroidDiscoveryBackend(
                 }
 
                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                    val accepted = serviceInfo.network == network && serviceInfo.port in 1..65535
+                    val accepted = serviceInfo.network == network &&
+                        serviceInfo.port in NetworkProtocol.MIN_PORT..NetworkProtocol.MAX_PORT
                     if (continuation.isActive) continuation.resume(serviceInfo.takeIf { accepted })
                 }
             }
             runCatching {
-                if (Build.VERSION.SDK_INT >= 34) {
+                if (Build.VERSION.SDK_INT >= VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     manager.resolveService(info, executor, listener)
                 } else {
                     @Suppress("DEPRECATION")
@@ -144,7 +148,7 @@ class AndroidDiscoveryBackend(
     }
 
     private fun NsdServiceInfo.toEndpoint(scheme: String): AdvertisedEndpoint? {
-        val addresses = if (Build.VERSION.SDK_INT >= 34) {
+        val addresses = if (Build.VERSION.SDK_INT >= VERSION_CODES.UPSIDE_DOWN_CAKE) {
             hostAddresses.mapNotNull { canonicalIp(it.hostAddress.orEmpty()) }
         } else {
             @Suppress("DEPRECATION")
@@ -159,15 +163,15 @@ class AndroidDiscoveryBackend(
     }
 
     private fun advertisedHostname(info: NsdServiceInfo): String? {
-        if (Build.VERSION.SDK_INT < 33) return null
-        if (android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.TIRAMISU) < 17) return null
+        if (Build.VERSION.SDK_INT < VERSION_CODES.TIRAMISU) return null
+        if (android.os.ext.SdkExtensions.getExtensionVersion(VERSION_CODES.TIRAMISU) < AppConfig.Wifi.NSD_HOSTNAME_T_EXTENSION) return null
         return info.hostname
     }
 
     private suspend fun unicastPtr(address: String): List<String> {
-        if (Build.VERSION.SDK_INT < 29) return emptyList()
+        if (Build.VERSION.SDK_INT < VERSION_CODES.Q) return emptyList()
         val query = runCatching {
-            DnsCodec.query(Random.nextInt(1, 65535), DnsCodec.reverseName(address), DNS_PTR, true, false)
+            DnsCodec.query(Random.nextInt(1, NetworkProtocol.Dns.ID_MASK), DnsCodec.reverseName(address), DNS_PTR, true, false)
         }.getOrNull() ?: return emptyList()
         return suspendCancellableCoroutine { continuation ->
             val signal = CancellationSignal()
@@ -181,7 +185,7 @@ class AndroidDiscoveryBackend(
                     signal,
                     object : DnsResolver.Callback<ByteArray> {
                         override fun onAnswer(answer: ByteArray, rcode: Int) {
-                            val names = if (rcode == 0) {
+                            val names = if (rcode == NetworkProtocol.Dns.NO_ERROR) {
                                 runCatching { DnsCodec.parse(answer).answers.mapNotNull { it.ptrName } }
                                     .getOrDefault(emptyList())
                             } else {
@@ -201,10 +205,6 @@ class AndroidDiscoveryBackend(
         }
     }
 
-    private companion object {
-        const val SERVICE_WAIT_MS = 2_000L
-        const val RESOLVE_WAIT_MS = 2_000L
-    }
 }
 
 internal fun newDiscoveryCallbackExecutor(): ThreadPoolExecutor = ThreadPoolExecutor(

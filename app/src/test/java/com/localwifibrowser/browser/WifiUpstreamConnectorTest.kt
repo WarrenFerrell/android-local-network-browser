@@ -1,5 +1,6 @@
 package com.localwifibrowser.browser
 
+import com.localwifibrowser.config.AppConfig
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
@@ -18,7 +19,7 @@ class WifiUpstreamConnectorTest {
         val attempted = mutableListOf<InetAddress>()
         val connected = connectToVettedAddress(listOf(v6, secondV6, v4), { elapsed }) { address, timeout ->
             attempted += address
-            assertEquals(500, timeout)
+            assertEquals((AppConfig.Browser.UPSTREAM_CONNECT_BUDGET_MS / 3).toInt(), timeout)
             if (address == v6) {
                 elapsed += TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
                 throw SocketTimeoutException()

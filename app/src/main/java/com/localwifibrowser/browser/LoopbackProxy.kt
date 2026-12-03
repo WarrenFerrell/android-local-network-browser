@@ -1,9 +1,13 @@
 package com.localwifibrowser.browser
 
+import com.localwifibrowser.config.AppConfig.Browser
+import com.localwifibrowser.config.NetworkProtocol
+import com.localwifibrowser.config.NetworkProtocol.Http
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -13,8 +17,11 @@ import java.net.URI
 import java.net.UnknownHostException
 import java.util.Collections
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class DestinationRejectedException(message: String) : IOException(message)
 
@@ -28,8 +35,11 @@ class LoopbackProxy(
     private val events: (String) -> Unit = {},
 ) : AutoCloseable {
     private val running = AtomicBoolean(true)
-    private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private val server = ServerSocket(
+        NetworkProtocol.EPHEMERAL_PORT, Browser.PROXY_ACCEPT_BACKLOG, InetAddress.getByName(NetworkProtocol.LOOPBACK_IPV4),
+    )
     private val sockets = Collections.synchronizedList(mutableListOf<Socket>())
+    private val responseGates = mutableMapOf<Pair<String, Int>, ResponseGate>()
     private val workers = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "local-wifi-proxy").apply { isDaemon = true }
     }
@@ -43,7 +53,7 @@ class LoopbackProxy(
                 } catch (_: IOException) {
                     break
                 }
-                client.soTimeout = HEADER_TIMEOUT_MS
+                client.soTimeout = Browser.PROXY_HEADER_TIMEOUT_MS
                 track(client)
                 workers.execute {
                     try {
@@ -73,7 +83,7 @@ class LoopbackProxy(
             return
         }
         val request = parseRequestLine(header.startLine) ?: run {
-            writeStatus(client, 400, "Bad request")
+            writeStatus(client, HttpURLConnection.HTTP_BAD_REQUEST, "Bad request")
             return
         }
         try {
@@ -84,13 +94,13 @@ class LoopbackProxy(
             }
         } catch (rejected: DestinationRejectedException) {
             events("Blocked ${request.target}: ${rejected.message}")
-            writeStatus(client, 403, "Destination is outside the selected Wi-Fi network")
+            writeStatus(client, HttpURLConnection.HTTP_FORBIDDEN, "Destination is outside the selected Wi-Fi network")
         } catch (_: UnknownHostException) {
             events("Name did not resolve on the selected Wi-Fi for ${request.target}")
-            writeStatus(client, 502, "Host name not found on the selected Wi-Fi network")
+            writeStatus(client, HttpURLConnection.HTTP_BAD_GATEWAY, "Host name not found on the selected Wi-Fi network")
         } catch (error: IOException) {
             events("Connection failed for ${request.target}: ${error.message ?: error.javaClass.simpleName}")
-            writeStatus(client, 502, "The local server could not be reached over Wi-Fi")
+            writeStatus(client, HttpURLConnection.HTTP_BAD_GATEWAY, "The local server could not be reached over Wi-Fi")
         }
     }
 
@@ -98,18 +108,24 @@ class LoopbackProxy(
         val (host, port) = splitAuthority(target) ?: throw DestinationRejectedException("Invalid tunnel target")
         events("Opening tunnel to $host:$port")
         val upstream = open(host, port)
-        client.soTimeout = 0
-        upstream.soTimeout = 0
-        client.getOutputStream().apply {
-            write(ascii("HTTP/1.1 200 Connection Established\r\n\r\n"))
-            flush()
+        var relaying = false
+        try {
+            client.soTimeout = 0
+            upstream.soTimeout = 0
+            client.getOutputStream().apply {
+                write(ascii("${Http.VERSION} ${HttpURLConnection.HTTP_OK} Connection Established${Http.HEADER_TERMINATOR}"))
+                flush()
+            }
+            relay(client, upstream)
+            relaying = true
+        } finally {
+            if (!relaying) closeQuietly(upstream)
         }
-        relay(client, upstream)
     }
 
     private fun forward(client: Socket, input: InputStream, header: HeaderBlock, request: RequestLine) {
         if (request.method !in SAFE_METHODS && request.method != "POST" && request.method != "PUT" && request.method != "PATCH" && request.method != "DELETE") {
-            writeStatus(client, 405, "Method is not supported")
+            writeStatus(client, HttpURLConnection.HTTP_BAD_METHOD, "Method is not supported")
             return
         }
         val uri = runCatching { URI(request.target) }.getOrNull()
@@ -117,71 +133,127 @@ class LoopbackProxy(
         if (!uri.scheme.equals("http", true) || uri.userInfo != null || uri.host.isNullOrBlank()) {
             throw DestinationRejectedException("Only local HTTP requests can be forwarded")
         }
-        val port = if (uri.port == -1) 80 else uri.port
-        if (port !in 1..65535) throw DestinationRejectedException("Invalid port")
+        val port = if (uri.port == -1) Http.DEFAULT_PORT else uri.port
+        if (port !in NetworkProtocol.MIN_PORT..NetworkProtocol.MAX_PORT) throw DestinationRejectedException("Invalid port")
         val path = (uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/") +
             (uri.rawQuery?.let { "?$it" } ?: "")
         if (header.value("Transfer-Encoding") != null) {
-            writeStatus(client, 411, "Chunked uploads are not supported")
+            writeStatus(client, Http.LENGTH_REQUIRED, "Chunked uploads are not supported")
             return
         }
-        val upstream = open(uri.host, port)
         val upgrade = header.value("Upgrade") != null
+        val length = header.value("Content-Length")?.toLongOrNull() ?: 0L
+        val clientLifetime = if (!upgrade) ClientLifetime(client, input) else null
+        if (length == 0L) clientLifetime?.watch()
         val origin = buildString {
-            append(request.method).append(' ').append(path).append(" HTTP/1.1\r\n")
+            append(request.method).append(' ').append(path).append(' ').append(Http.VERSION).append("\r\n")
             header.headers.forEach { (name, value) ->
                 val lower = name.lowercase()
                 if (lower in HOP_BY_HOP || lower == "host") return@forEach
                 append(name).append(": ").append(value).append("\r\n")
             }
-            append("Host: ").append(authority(uri.host, port, 80)).append("\r\n")
+            append("Host: ").append(authority(uri.host, port, Http.DEFAULT_PORT)).append("\r\n")
             append(if (upgrade) "Connection: Upgrade\r\n" else "Connection: close\r\n")
             append("\r\n")
         }
-        var relaying = false
-        try {
-            val upstreamOutput = upstream.getOutputStream()
-            upstreamOutput.write(ascii(origin))
-            val length = header.value("Content-Length")?.toLongOrNull() ?: 0L
-            if (length > 0) copyExactly(input, upstreamOutput, length)
-            upstreamOutput.flush()
-            if (upgrade) {
+        if (upgrade) {
+            val upstream = open(uri.host, port)
+            var relaying = false
+            try {
+                sendRequest(input, upstream, origin, length)
                 client.soTimeout = 0
                 upstream.soTimeout = 0
                 events("WebSocket upgrade to ${uri.host}:$port")
                 relay(client, upstream)
                 relaying = true
-            } else {
-                val document = header.value("Sec-Fetch-Dest") == "document" ||
-                    header.value("Accept")?.contains("text/html", ignoreCase = true) == true
-                forwardResponse(client, upstream, request.target, document)
+            } finally {
+                if (!relaying) closeQuietly(upstream)
             }
+            return
+        }
+
+        val lifetime = checkNotNull(clientLifetime)
+        val document = header.value("Sec-Fetch-Dest") == "document" ||
+            header.value("Accept")?.contains("text/html", ignoreCase = true) == true
+        val pageRequest = request.method == "GET" && (document || uri.rawPath == "/favicon.ico")
+        val key = uri.host.trimEnd('.').lowercase() to port
+        val gate = if (pageRequest) synchronized(responseGates) {
+            responseGates.getOrPut(key, ::ResponseGate).apply { users++ }
+        } else null
+        var acquired = false
+        fun release() {
+            if (gate != null && acquired) {
+                acquired = false
+                gate.permit.release()
+            }
+        }
+        try {
+            if (gate != null) {
+                acquired = gate.permit.tryAcquire(Browser.PROXY_ORIGIN_QUEUE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (!acquired) {
+                    events("Skipped ${request.target}: another request is waiting for this server")
+                    writeStatus(client, HttpURLConnection.HTTP_UNAVAILABLE, "Another request is waiting for this server")
+                    return
+                }
+            }
+            if (lifetime.isDisconnected()) return
+            val upstream = open(uri.host, port)
+            try {
+                if (!lifetime.attach(upstream)) return
+                sendRequest(input, upstream, origin, length)
+                if (length != 0L) lifetime.watch()
+                forwardResponse(client, upstream, request.target, document, pageRequest, ::release)
+            } finally {
+                closeQuietly(upstream)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            closeQuietly(client)
         } finally {
-            if (!relaying) closeQuietly(upstream)
+            release()
+            if (gate != null) synchronized(responseGates) {
+                if (--gate.users == 0) responseGates.remove(key)
+            }
         }
     }
 
-    private fun forwardResponse(client: Socket, upstream: Socket, target: String, document: Boolean) {
+    private fun sendRequest(input: InputStream, upstream: Socket, headers: String, length: Long) {
+        val output = upstream.getOutputStream()
+        output.write(ascii(headers))
+        if (length > 0) copyExactly(input, output, length)
+        output.flush()
+    }
+
+    private fun forwardResponse(
+        client: Socket, upstream: Socket, target: String, document: Boolean, pageRequest: Boolean,
+        onFirstBytes: () -> Unit,
+    ) {
         // HTTP request framing already marks the end of the request. A TCP FIN here
         // can make the origin discard the request before it sends its response.
-        upstream.soTimeout = RESPONSE_TIMEOUT_MS
+        upstream.soTimeout = if (pageRequest) Browser.PROXY_FIRST_RESPONSE_TIMEOUT_MS else Browser.PROXY_RESPONSE_TIMEOUT_MS
         val input = upstream.getInputStream()
-        val buffer = ByteArray(8192)
+        val buffer = ByteArray(Browser.PROXY_BUFFER_BYTES)
         val started = System.nanoTime()
         val count = try {
             input.read(buffer)
         } catch (_: SocketTimeoutException) {
+            closeQuietly(upstream)
             events("Connected over Wi-Fi, but the server did not send HTTP headers for $target")
-            writeStatus(client, 504, "Connected to the server, but it did not send an HTTP response in time")
+            writeStatus(
+                client, Http.GATEWAY_TIMEOUT, "Connected to the server, but it did not send an HTTP response in time",
+                errorDocument = document,
+            )
             return
         }
+        onFirstBytes()
+        upstream.soTimeout = Browser.PROXY_RESPONSE_TIMEOUT_MS
         if (count < 0) {
             events("The local server closed without responding to $target")
-            writeStatus(client, 502, "The local server closed without responding")
+            writeStatus(client, HttpURLConnection.HTTP_BAD_GATEWAY, "The local server closed without responding")
             return
         }
         val waitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-        if (document || waitMs >= 1_000) events("First HTTP response bytes after ${waitMs} ms: $target")
+        if (document || waitMs >= Browser.LOG_SLOW_RESPONSE_MS) events("First HTTP response bytes after ${waitMs} ms: $target")
         try {
             val output = client.getOutputStream()
             output.write(buffer, 0, count)
@@ -202,8 +274,69 @@ class LoopbackProxy(
     }
 
     private fun relay(first: Socket, second: Socket) {
-        workers.execute { copyUntilEof(first.getInputStream(), second.getOutputStream()) { runCatching { second.shutdownOutput() } } }
-        workers.execute { copyUntilEof(second.getInputStream(), first.getOutputStream()) { runCatching { first.shutdownOutput() } } }
+        val directions = AtomicInteger(RELAY_DIRECTIONS)
+        fun pump(source: Socket, destination: Socket) = Runnable {
+            try {
+                source.getInputStream().copyTo(destination.getOutputStream(), Browser.PROXY_BUFFER_BYTES)
+                destination.shutdownOutput()
+            } catch (_: IOException) {
+                closeQuietly(first)
+                closeQuietly(second)
+            } finally {
+                if (directions.decrementAndGet() == 0) {
+                    closeQuietly(first)
+                    closeQuietly(second)
+                }
+            }
+        }
+        try {
+            workers.execute(pump(first, second))
+            workers.execute(pump(second, first))
+        } catch (_: RejectedExecutionException) {
+            closeQuietly(first)
+            closeQuietly(second)
+        }
+    }
+
+    private class ResponseGate {
+        val permit = Semaphore(1, true)
+        var users = 0
+    }
+
+    private inner class ClientLifetime(private val client: Socket, private val input: InputStream) {
+        private var disconnected = false
+        private var upstream: Socket? = null
+
+        @Synchronized fun isDisconnected(): Boolean = disconnected
+
+        @Synchronized fun attach(socket: Socket): Boolean {
+            if (disconnected) return false
+            upstream = socket
+            return true
+        }
+
+        fun watch() {
+            client.soTimeout = 0
+            try {
+                workers.execute {
+                    val buffer = ByteArray(Browser.PROXY_BUFFER_BYTES)
+                    try {
+                        // This loopback connection carries one request. The browser
+                        // closes it when the navigation or resource load is canceled.
+                        while (input.read(buffer) >= 0) Unit
+                    } catch (_: IOException) {
+                    } finally {
+                        synchronized(this) {
+                            disconnected = true
+                            upstream?.let(::closeQuietly)
+                            closeQuietly(client)
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                throw SocketException("Proxy is closed")
+            }
+        }
     }
 
     private fun track(socket: Socket) {
@@ -223,19 +356,19 @@ class LoopbackProxy(
 
     private fun readHeaders(input: InputStream): HeaderBlock? {
         val data = ByteArrayOutputStream()
-        while (data.size() <= MAX_HEADER_BYTES) {
+        var terminatorMatched = 0
+        while (data.size() <= Browser.PROXY_MAX_HEADER_BYTES) {
             val value = input.read()
             if (value == -1) return null
             data.write(value)
-            val bytes = data.toByteArray()
-            val size = bytes.size
-            if (size >= 4 &&
-                bytes[size - 4] == CR &&
-                bytes[size - 3] == LF &&
-                bytes[size - 2] == CR &&
-                bytes[size - 1] == LF
-            ) {
-                val lines = bytes.toString(Charsets.ISO_8859_1).removeSuffix("\r\n\r\n").split("\r\n")
+            terminatorMatched = when (value) {
+                Http.HEADER_TERMINATOR[terminatorMatched].code -> terminatorMatched + 1
+                Http.HEADER_TERMINATOR.first().code -> 1
+                else -> 0
+            }
+            if (terminatorMatched == Http.HEADER_TERMINATOR.length) {
+                val lines = data.toByteArray().toString(Charsets.ISO_8859_1)
+                    .removeSuffix(Http.HEADER_TERMINATOR).split("\r\n")
                 return HeaderBlock(
                     lines.first(),
                     lines.drop(1).filter { it.isNotEmpty() }.mapNotNull { line ->
@@ -272,9 +405,12 @@ class LoopbackProxy(
         return if (port == defaultPort) rendered else "$rendered:$port"
     }
 
-    private fun writeStatus(socket: Socket, status: Int, message: String) {
-        val body = ascii(message)
-        val response = "HTTP/1.1 $status $message\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+    private fun writeStatus(socket: Socket, status: Int, message: String, errorDocument: Boolean = false) {
+        // A self-contained error page avoids WebView's default favicon request to
+        // an origin that just timed out. The message here is supplied by the proxy.
+        val body = ascii(if (errorDocument) """<!doctype html><link rel="icon" href="data:,"><p>$message</p>""" else message)
+        val type = if (errorDocument) "text/html" else "text/plain"
+        val response = "${Http.VERSION} $status $message\r\nContent-Type: $type; charset=utf-8\r\n" +
             "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
         runCatching {
             socket.getOutputStream().apply {
@@ -287,28 +423,13 @@ class LoopbackProxy(
     }
 
     private fun copyExactly(input: InputStream, output: OutputStream, length: Long) {
-        val buffer = ByteArray(8192)
+        val buffer = ByteArray(Browser.PROXY_BUFFER_BYTES)
         var remaining = length
         while (remaining > 0) {
             val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
             if (count < 0) throw IOException("Request ended before its body")
             output.write(buffer, 0, count)
             remaining -= count
-        }
-    }
-
-    private fun copyUntilEof(input: InputStream, output: OutputStream, afterEof: () -> Unit = {}) {
-        val buffer = ByteArray(8192)
-        try {
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                output.write(buffer, 0, count)
-                output.flush()
-            }
-        } catch (_: IOException) {
-        } finally {
-            afterEof()
         }
     }
 
@@ -324,11 +445,7 @@ class LoopbackProxy(
     }
 
     private companion object {
-        const val MAX_HEADER_BYTES = 16 * 1024
-        const val HEADER_TIMEOUT_MS = 10_000
-        const val RESPONSE_TIMEOUT_MS = 30_000
-        val CR = '\r'.code.toByte()
-        val LF = '\n'.code.toByte()
+        const val RELAY_DIRECTIONS = 2
         val SAFE_METHODS = setOf("GET", "HEAD", "OPTIONS")
         val HOP_BY_HOP = setOf("connection", "proxy-connection", "keep-alive", "proxy-authorization", "te", "trailer", "transfer-encoding")
     }

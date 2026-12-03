@@ -59,8 +59,8 @@ class DiscoveryEngineTest {
         harness.resolutions["printer.local"] = listOf("192.168.1.50")
         harness.defaultProbe = ok()
         harness.engine().discover(useCache = false)
-        assertTrue(harness.probed.all { it.contains(":8080") })
-        assertFalse(harness.probed.any { it.endsWith(":80/") || it.endsWith(":9999/") || it.endsWith(":443/") })
+        assertTrue(harness.probed.isNotEmpty())
+        assertTrue(harness.probed.all { HttpUrl.parse(it)?.port == 8080 })
     }
 
     @Test
@@ -203,6 +203,7 @@ class DiscoveryEngineTest {
         Harness(cacheKey, gateway, dhcp)
 
     private class Harness(cacheKey: String?, gateway: String?, dhcp: String?) {
+        private val ports = listOf(SchemePort("http", 80), SchemePort("https", 443), SchemePort("http", 9999))
         val cache = MemoryCache()
         val probed = mutableListOf<String>()
         val resolutions = mutableMapOf<String, List<String>>()
@@ -242,7 +243,7 @@ class DiscoveryEngineTest {
                     return responses[url.canonical()] ?: defaultProbe
                 }
             },
-            ports = DEFAULT_PORTS,
+            ports = ports,
             stageTimeout = stage,
             overallTimeout = overall,
             isCurrent = { current },

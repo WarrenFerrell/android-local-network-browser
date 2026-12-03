@@ -1,12 +1,19 @@
 package com.localwifibrowser.discovery
 
+import com.localwifibrowser.config.AppConfig
+import com.localwifibrowser.config.NetworkProtocol.BITS_PER_OCTET
+import com.localwifibrowser.config.NetworkProtocol.Dns
+import com.localwifibrowser.config.NetworkProtocol.IPV4_OCTETS
+import com.localwifibrowser.config.NetworkProtocol.NIBBLE_BITS
+import com.localwifibrowser.config.NetworkProtocol.NIBBLE_MASK
+import com.localwifibrowser.config.NetworkProtocol.OCTET_MASK
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 
-internal const val DNS_A = 1
-internal const val DNS_PTR = 12
-internal const val DNS_AAAA = 28
-internal const val DNS_SRV = 33
+internal const val DNS_A = Dns.TYPE_A
+internal const val DNS_PTR = Dns.TYPE_PTR
+internal const val DNS_AAAA = Dns.TYPE_AAAA
+internal const val DNS_SRV = Dns.TYPE_SRV
 
 internal data class DnsRecord(
     val name: String,
@@ -37,15 +44,15 @@ internal object DnsCodec {
         unicastResponse: Boolean,
     ): ByteArray {
         val out = ByteArrayOutputStream()
-        out.writeShort(id and 0xFFFF)
-        out.writeShort(if (recursionDesired) 0x0100 else 0)
+        out.writeShort(id and Dns.ID_MASK)
+        out.writeShort(if (recursionDesired) Dns.RECURSION_DESIRED else 0)
         out.writeShort(1)
         out.writeShort(0)
         out.writeShort(0)
         out.writeShort(0)
         out.write(encodeName(name))
         out.writeShort(type)
-        out.writeShort(if (unicastResponse) 0x8001 else 1)
+        out.writeShort(Dns.CLASS_IN or if (unicastResponse) Dns.UNICAST_RESPONSE_FLAG else 0)
         return out.toByteArray()
     }
 
@@ -61,17 +68,17 @@ internal object DnsCodec {
         val answers = List(answerCount) { reader.record() }
         repeat(authorityCount) { reader.record() }
         val additionals = List(additionalCount) { reader.record() }
-        return DnsMessage(id, flags and 0x000F, flags and 0x8000 != 0, answers, additionals)
+        return DnsMessage(id, flags and Dns.RESPONSE_CODE_MASK, flags and Dns.RESPONSE_FLAG != 0, answers, additionals)
     }
 
     fun reverseName(address: String): String {
         val bytes = java.net.InetAddress.getByName(address).address
-        return if (bytes.size == 4) {
-            bytes.reversed().joinToString(".") { (it.toInt() and 0xFF).toString() } + ".in-addr.arpa"
+        return if (bytes.size == IPV4_OCTETS) {
+            bytes.reversed().joinToString(".") { (it.toInt() and OCTET_MASK).toString() } + ".in-addr.arpa"
         } else {
             bytes.reversed().joinToString(".") { byte ->
-                val value = byte.toInt() and 0xFF
-                "%x.%x".format(value and 0x0F, value ushr 4)
+                val value = byte.toInt() and OCTET_MASK
+                "%x.%x".format(value and NIBBLE_MASK, value ushr NIBBLE_BITS)
             } + ".ip6.arpa"
         }
     }
@@ -80,7 +87,7 @@ internal object DnsCodec {
         val out = ByteArrayOutputStream()
         name.trim('.').split('.').forEach { label ->
             val bytes = label.toByteArray(StandardCharsets.US_ASCII)
-            require(bytes.size in 1..63) { "Invalid DNS label" }
+            require(bytes.size in 1..Dns.MAX_LABEL_BYTES) { "Invalid DNS label" }
             out.write(bytes.size)
             out.write(bytes)
         }
@@ -92,29 +99,26 @@ internal object DnsCodec {
         private var position = 0
 
         fun u16(): Int {
-            val value = ((data[position].toInt() and 0xFF) shl 8) or (data[position + 1].toInt() and 0xFF)
-            position += 2
-            return value
+            return (octet() shl BITS_PER_OCTET) or octet()
         }
 
         private fun u32(): Long {
-            val value = ((data[position].toLong() and 0xFF) shl 24) or
-                ((data[position + 1].toLong() and 0xFF) shl 16) or
-                ((data[position + 2].toLong() and 0xFF) shl 8) or
-                (data[position + 3].toLong() and 0xFF)
-            position += 4
+            var value = 0L
+            repeat(Int.SIZE_BYTES) { value = (value shl BITS_PER_OCTET) or octet().toLong() }
             return value
         }
 
+        private fun octet(): Int = data[position++].toInt() and OCTET_MASK
+
         fun skipQuestion() {
             name()
-            position += 4
+            position += Short.SIZE_BYTES * 2 // QTYPE and QCLASS
         }
 
         fun record(): DnsRecord {
             val owner = name()
             val type = u16()
-            position += 2
+            position += Short.SIZE_BYTES // CLASS
             val ttl = u32()
             val length = u16()
             val start = position
@@ -123,7 +127,7 @@ internal object DnsCodec {
                 DNS_AAAA -> DnsRecord(owner, type, ttl, address = ipv6(length))
                 DNS_PTR -> DnsRecord(owner, type, ttl, ptrName = name())
                 DNS_SRV -> {
-                    position += 4
+                    position += Short.SIZE_BYTES * 2 // Priority and weight
                     val port = u16()
                     DnsRecord(owner, type, ttl, srvPort = port, srvTarget = name())
                 }
@@ -133,7 +137,7 @@ internal object DnsCodec {
             return record
         }
 
-        private fun ipv4(): String = List(4) { data[position++].toInt() and 0xFF }.joinToString(".")
+        private fun ipv4(): String = List(IPV4_OCTETS) { octet() }.joinToString(".")
 
         private fun ipv6(length: Int): String {
             val bytes = data.copyOfRange(position, position + length)
@@ -146,18 +150,19 @@ internal object DnsCodec {
             var offset = position
             var storedReturn = false
             var hops = 0
-            while (hops++ < 64 && offset < data.size) {
-                val length = data[offset].toInt() and 0xFF
+            while (hops++ < AppConfig.Discovery.DNS_MAX_NAME_STEPS && offset < data.size) {
+                val length = data[offset].toInt() and OCTET_MASK
                 when {
                     length == 0 -> {
                         offset += 1
                         if (!storedReturn) position = offset
                         return labels.joinToString(".")
                     }
-                    length and 0xC0 == 0xC0 -> {
-                        val pointer = ((length and 0x3F) shl 8) or (data[offset + 1].toInt() and 0xFF)
+                    length and Dns.COMPRESSION_POINTER_MASK == Dns.COMPRESSION_POINTER_MASK -> {
+                        val pointer = ((length and Dns.COMPRESSION_OFFSET_MASK) shl BITS_PER_OCTET) or
+                            (data[offset + 1].toInt() and OCTET_MASK)
                         if (!storedReturn) {
-                            position = offset + 2
+                            position = offset + Short.SIZE_BYTES
                             storedReturn = true
                         }
                         offset = pointer
@@ -176,6 +181,6 @@ internal object DnsCodec {
 }
 
 private fun ByteArrayOutputStream.writeShort(value: Int) {
-    write((value ushr 8) and 0xFF)
-    write(value and 0xFF)
+    write((value ushr BITS_PER_OCTET) and OCTET_MASK)
+    write(value and OCTET_MASK)
 }

@@ -29,7 +29,8 @@ class BrowserLaunchTest {
         assertNotNull(visibleIds(), address)
         assertNotNull(visibleIds(), rediscover)
         val shown = address?.text?.toString().orEmpty()
-        assertTrue(shown, shown.isEmpty() || shown == "http://host.local:9999/")
+        val hint = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.address_hint)
+        assertTrue(shown, shown.isEmpty() || shown == hint)
     }
 
     private fun waitForId(id: String): AccessibilityNodeInfo? {
@@ -40,12 +41,12 @@ class BrowserLaunchTest {
             eventTypes = AccessibilityEvent.TYPES_ALL_MASK
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
         }
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + VIEW_WAIT_MS
         while (System.currentTimeMillis() < deadline) {
             val roots = automation.windows.orEmpty().map { it.root } + automation.rootInActiveWindow
             val found = roots.firstNotNullOfOrNull { find(it, id) }
             if (found != null) return found
-            Thread.sleep(200)
+            Thread.sleep(VIEW_POLL_MS)
         }
         return null
     }
@@ -76,5 +77,10 @@ class BrowserLaunchTest {
         return ParcelFileDescriptor.AutoCloseInputStream(output).use { stream ->
             InputStreamReader(stream).readText()
         }
+    }
+
+    private companion object {
+        const val VIEW_WAIT_MS = 5_000L
+        const val VIEW_POLL_MS = 200L
     }
 }

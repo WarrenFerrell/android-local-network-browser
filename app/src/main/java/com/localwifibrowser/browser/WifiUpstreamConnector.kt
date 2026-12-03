@@ -1,6 +1,8 @@
 package com.localwifibrowser.browser
 
 import android.net.Network
+import com.localwifibrowser.config.AppConfig
+import com.localwifibrowser.config.NetworkProtocol
 import com.localwifibrowser.net.NetworkSnapshot
 import com.localwifibrowser.net.isIpLiteral
 import java.io.IOException
@@ -18,7 +20,7 @@ class WifiUpstreamConnector(
     private val events: (String) -> Unit,
 ) {
     fun connect(host: String, port: Int): Socket {
-        if (port !in 1..65535) throw DestinationRejectedException("Invalid port")
+        if (port !in NetworkProtocol.MIN_PORT..NetworkProtocol.MAX_PORT) throw DestinationRejectedException("Invalid port")
         val started = System.nanoTime()
         val addresses = if (isIpLiteral(host)) {
             listOfNotNull(runCatching { InetAddress.getByName(host) }.getOrNull())
@@ -60,8 +62,9 @@ internal fun <T> connectToVettedAddress(
     val distinct = vettedAddresses.distinct()
     val first = distinct.first()
     val otherFamily = distinct.firstOrNull { it.address.size != first.address.size }
-    val candidates = (listOfNotNull(first, otherFamily) + distinct).distinct().take(4)
-    val deadline = nowNanos() + TimeUnit.MILLISECONDS.toNanos(1_500)
+    val candidates = (listOfNotNull(first, otherFamily) + distinct).distinct()
+        .take(AppConfig.Browser.MAX_UPSTREAM_ADDRESS_ATTEMPTS)
+    val deadline = nowNanos() + TimeUnit.MILLISECONDS.toNanos(AppConfig.Browser.UPSTREAM_CONNECT_BUDGET_MS)
     var failure: IOException? = null
     for ((index, address) in candidates.withIndex()) {
         val leftMs = TimeUnit.NANOSECONDS.toMillis(deadline - nowNanos())

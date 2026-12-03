@@ -19,7 +19,7 @@ The app looks for local web pages automatically. If it doesn't find yours, tap *
 
 Tap **Go** to open an address directly without waiting for automatic discovery. The Wi-Fi proxy still checks where it connects. Tap **Go** again to refresh without resubmitting a form. The first hostname lookup and the server's reply can still take time.
 
-If a page hasn't appeared after two seconds, the app shows a slow-load message while it continues waiting. **⋮ → Diagnostics** shows DNS lookup, TCP connect, HTTP response (for cleartext HTTP), and page timing.
+If a page hasn't appeared after two seconds, the app shows a slow-load message while it continues waiting. For cleartext HTTP page requests, the proxy closes the connection if the server doesn't start responding within the first-response timeout (1.75 seconds by default). **⋮ → Diagnostics** shows DNS lookup, TCP connect, HTTP response (for cleartext HTTP), and page timing.
 
 “No server found automatically” only describes discovery. If you already know the address, enter it and tap **Go**. If the app connects but receives no HTTP reply, check that the exact same URL, including its `http://` or `https://` and port, loads on another device on that Wi-Fi.
 
@@ -73,10 +73,13 @@ Cleartext HTTP is permitted for local endpoints. HTTPS keeps the system trust an
 - Downloads and schemes other than HTTP, HTTPS, and `about` are blocked.
 - WebRTC media uses UDP and is not carried by the HTTP proxy.
 - Chunked request bodies are rejected.
+- Cleartext HTTP page and conventional favicon GETs to the same host and port wait their turn until the previous request starts responding or its socket closes. Abandoning a plain HTTP request closes its upstream socket. HTTPS and WebSocket tunnels aren't subject to the page-response timer.
 - The proxy is only a path to vetted addresses on the selected Wi-Fi network.
 - Platform discovery, unicast reverse DNS, DHCP address, and advertised hostnames are skipped on Android versions that cannot scope them. mDNS still runs when the interface is known.
 
 ## Build and signing
+
+To change app defaults, edit [`AppConfig.kt`](app/src/main/java/com/localwifibrowser/config/AppConfig.kt). It groups browser timeouts and limits, discovery timing and default ports, and Wi-Fi startup timing. Fixed HTTP and DNS protocol values are separate in [`NetworkProtocol.kt`](app/src/main/java/com/localwifibrowser/config/NetworkProtocol.kt). UI spacing is in [`dimens.xml`](app/src/main/res/values/dimens.xml).
 
 On this Windows machine the build uses the Android Studio JBR and the SDK under `%LOCALAPPDATA%\Android\Sdk`. `build.ps1` points Gradle at those, creates an `android-37` platform junction when the SDK only has `android-37.0`, and runs unit tests, lint, and the release build:
 
@@ -112,7 +115,8 @@ These checks ran on this machine:
 - Direct navigation on the API 37 emulator: 1.0.2 timed out at HEAD against a local test server that only answered GET. On 1.0.3 the same address opened and refreshed without a HEAD probe; an off-link address was still blocked with HTTP 403.
 - On the API 37 emulator, 1.0.4 found and opened a gateway fixture that ignores HEAD by falling back to GET. A manual request to a server that accepted the connection but sent no HTTP showed an explicit HTTP 504.
 - On the API 37 emulator, 1.0.5 showed the first page and refreshed it in under two seconds against a responsive LAN fixture. A fixture that waited three seconds showed the slow-load notice, then loaded when the response arrived.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.5` (code 6), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- On the API 37 emulator, 1.0.6 closed an unanswered page connection after about 1.75 seconds without a follow-up favicon request. Canceling a stalled load closed its socket before the replacement page connected. Healthy navigation and refresh still worked.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.6` (code 7), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

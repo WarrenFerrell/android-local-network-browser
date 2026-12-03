@@ -9,8 +9,11 @@ import android.net.NetworkRequest
 import android.net.RouteInfo
 import android.net.wifi.WifiInfo
 import android.os.Build
+import android.os.Build.VERSION_CODES
 import android.os.Handler
 import android.os.Looper
+import com.localwifibrowser.config.AppConfig
+import com.localwifibrowser.config.NetworkProtocol.OCTET_MASK
 import com.localwifibrowser.discovery.wifiManager
 import com.localwifibrowser.net.IpPrefixRule
 import com.localwifibrowser.net.NetworkSnapshot
@@ -102,7 +105,7 @@ class WifiMonitor(context: Context) {
         connectivity.registerNetworkCallback(request, callback)
         Handler(Looper.getMainLooper()).postDelayed({
             if (!sawSession) publish()
-        }, 700)
+        }, AppConfig.Wifi.INITIAL_STATUS_DELAY_MS)
         awaitClose { connectivity.unregisterNetworkCallback(callback) }
     }
 
@@ -121,7 +124,7 @@ class WifiMonitor(context: Context) {
             generation = generation,
             prefixes = prefixes,
             gateway = gateway(link.routes),
-            dhcp = if (Build.VERSION.SDK_INT >= 30) link.dhcpServerAddress?.hostAddress?.substringBefore('%') else null,
+            dhcp = if (Build.VERSION.SDK_INT >= VERSION_CODES.R) link.dhcpServerAddress?.hostAddress?.substringBefore('%') else null,
             cacheKey = wifiCacheKey(info?.networkId ?: -1, info?.bssid),
             interfaceName = link.interfaceName,
             ownAddresses = link.linkAddresses.mapNotNull { canonicalIp(it.address.hostAddress.orEmpty()) },
@@ -140,11 +143,11 @@ class WifiMonitor(context: Context) {
     private fun RouteInfo.hasSelectedGateway(): Boolean {
         val selected = gateway ?: return false
         if (selected.isAnyLocalAddress || selected.isMulticastAddress) return false
-        return if (Build.VERSION.SDK_INT >= 29) hasGateway() else true
+        return if (Build.VERSION.SDK_INT >= VERSION_CODES.Q) hasGateway() else true
     }
 
     private fun wifiInfo(capabilities: NetworkCapabilities): WifiInfo? = runCatching {
-        if (Build.VERSION.SDK_INT >= 29) capabilities.transportInfo as? WifiInfo
+        if (Build.VERSION.SDK_INT >= VERSION_CODES.Q) capabilities.transportInfo as? WifiInfo
         else wifi?.connectionInfo
     }.getOrNull()
 
@@ -156,7 +159,7 @@ class WifiMonitor(context: Context) {
         snapshot.ownAddresses.sorted().joinToString(),
         snapshot.dnsServers.sorted().joinToString(),
         snapshot.prefixes.joinToString { prefix ->
-            prefix.address.joinToString(".") { (it.toInt() and 0xFF).toString() } + "/" + prefix.prefixLength
+            prefix.address.joinToString(".") { (it.toInt() and OCTET_MASK).toString() } + "/" + prefix.prefixLength
         },
     ).joinToString("|")
 

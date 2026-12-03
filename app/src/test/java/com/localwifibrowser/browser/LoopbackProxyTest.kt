@@ -1,5 +1,6 @@
 package com.localwifibrowser.browser
 
+import com.localwifibrowser.config.AppConfig.Browser
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -47,13 +48,72 @@ class LoopbackProxyTest {
         assertTrue(response, response.startsWith("HTTP/1.1 502") && response.contains("closed without responding"))
     }
 
-    private fun throughHttpOrigin(origin: (Socket) -> Unit): String {
+    @Test
+    fun cancelingAnUnansweredPageClosesTheOriginBeforeTheNextPageConnects() {
+        val loopback = InetAddress.getLoopbackAddress()
+        ServerSocket(0, 1, loopback).use { server ->
+            LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
+                proxy.start()
+                server.soTimeout = TEST_SOCKET_TIMEOUT_MS
+                Socket("127.0.0.1", proxy.port).use { first ->
+                    requestPage(first, "/first")
+                    server.accept().use { origin ->
+                        origin.soTimeout = NO_OVERLAP_WAIT_MS
+                        assertEquals("GET /first HTTP/1.1", readRequest(origin))
+                        Socket("127.0.0.1", proxy.port).use { next ->
+                            next.soTimeout = TEST_SOCKET_TIMEOUT_MS
+                            requestPage(next, "/second")
+                            server.soTimeout = NO_OVERLAP_WAIT_MS
+                            assertThrows(SocketTimeoutException::class.java) { server.accept().close() }
+                            first.close()
+                            origin.soTimeout = CANCEL_CLOSE_TIMEOUT_MS
+                            assertEquals(-1, origin.getInputStream().read())
+                            server.soTimeout = TEST_SOCKET_TIMEOUT_MS
+                            server.accept().use { second ->
+                                second.soTimeout = TEST_SOCKET_TIMEOUT_MS
+                                assertEquals("GET /second HTTP/1.1", readRequest(second))
+                                second.getOutputStream().write(
+                                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray(),
+                                )
+                            }
+                            assertTrue(next.getInputStream().readBytes().toString(Charsets.US_ASCII).startsWith("HTTP/1.1 204"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun unansweredPageTimesOutAndReleasesItsOriginWithoutRetrying() {
+        val response = throughHttpOrigin(page = true) { socket ->
+            assertEquals("GET / HTTP/1.1", readRequest(socket))
+            assertEquals(-1, socket.getInputStream().read())
+        }
+        assertTrue(response, response.startsWith("HTTP/1.1 504"))
+    }
+
+    private fun requestPage(client: Socket, path: String) {
+        client.getOutputStream().write(
+            "GET http://device.local$path HTTP/1.1\r\nHost: device.local\r\nAccept: text/html\r\n\r\n".toByteArray(),
+        )
+    }
+
+    private fun readRequest(origin: Socket): String {
+        val reader = origin.getInputStream().bufferedReader(Charsets.US_ASCII)
+        val request = checkNotNull(reader.readLine())
+        while (true) {
+            if (checkNotNull(reader.readLine()).isEmpty()) return request
+        }
+    }
+
+    private fun throughHttpOrigin(page: Boolean = false, origin: (Socket) -> Unit): String {
         val loopback = InetAddress.getLoopbackAddress()
         return ServerSocket(0, 1, loopback).use { server ->
-            server.soTimeout = 3_000
+            server.soTimeout = TEST_SOCKET_TIMEOUT_MS
             val fixture = FutureTask {
                 server.accept().use { socket ->
-                    socket.soTimeout = 3_000
+                    socket.soTimeout = TEST_SOCKET_TIMEOUT_MS
                     origin(socket)
                 }
             }
@@ -61,14 +121,22 @@ class LoopbackProxyTest {
             LoopbackProxy({ _, _ -> Socket(loopback, server.localPort) }).use { proxy ->
                 proxy.start()
                 val response = Socket("127.0.0.1", proxy.port).use { client ->
-                    client.soTimeout = 3_000
-                    client.getOutputStream().write("GET http://device.local/ HTTP/1.1\r\nHost: device.local\r\n\r\n".toByteArray())
+                    client.soTimeout = TEST_SOCKET_TIMEOUT_MS
+                    if (page) requestPage(client, "/") else {
+                        client.getOutputStream().write("GET http://device.local/ HTTP/1.1\r\nHost: device.local\r\n\r\n".toByteArray())
+                    }
                     client.getInputStream().readBytes().toString(Charsets.US_ASCII)
                 }
-                fixture.get(3, TimeUnit.SECONDS)
+                fixture.get(TEST_SOCKET_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
                 response
             }
         }
+    }
+
+    private companion object {
+        const val TEST_SOCKET_TIMEOUT_MS = Browser.PROXY_FIRST_RESPONSE_TIMEOUT_MS + 2_000
+        const val NO_OVERLAP_WAIT_MS = 200
+        const val CANCEL_CLOSE_TIMEOUT_MS = 750
     }
 
     @Test

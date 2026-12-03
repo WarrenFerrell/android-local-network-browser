@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.localwifibrowser.config.AppConfig
 import com.localwifibrowser.discovery.AndroidDiscoveryBackend
 import com.localwifibrowser.discovery.DiscoveryEngine
 import com.localwifibrowser.discovery.DiscoveryOutcome
@@ -22,7 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.milliseconds
 
 data class Navigation(
     val url: String,
@@ -36,7 +37,8 @@ data class Navigation(
         generation == wifiGeneration && HttpUrl.parse(raw)?.canonical() == url
 
     val openingStatus: String get() = "Opening $url…"
-    val slowStatus: String get() = "Still loading after 2 seconds. Check Diagnostics for details."
+    val slowStatus: String
+        get() = "Still loading after ${AppConfig.Browser.SLOW_LOAD_MS.milliseconds}. Check Diagnostics for details."
     fun isPending(status: String): Boolean = status == openingStatus || status == slowStatus
 }
 
@@ -65,7 +67,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var discoveryToken = 0L
     private var navigationToken = 0L
     private var focusToken = 0L
-    private var permissionGranted = Build.VERSION.SDK_INT < 37
+    private var permissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN
     private var routingDescription = "Routing has not been configured."
     private var discoveryDescription = "Waiting for Wi-Fi."
     private val transportLog = ArrayDeque<String>()
@@ -83,7 +85,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setPermissionGranted(granted: Boolean) {
-        if (Build.VERSION.SDK_INT < 37 || permissionGranted == granted) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN || permissionGranted == granted) return
         permissionGranted = granted
         onSession(session?.snapshot?.generation ?: ui.value.sessionGeneration, session)
     }
@@ -136,7 +138,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun noteTransport(message: String) {
         viewModelScope.launch(Dispatchers.Main.immediate) {
             transportLog.addLast(message)
-            while (transportLog.size > 8) transportLog.removeFirst()
+            while (transportLog.size > AppConfig.Browser.DIAGNOSTIC_LOG_LIMIT) transportLog.removeFirst()
             refreshDiagnostics()
         }
     }
@@ -169,13 +171,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         discovery?.cancel()
         slowLoad?.cancel()
         discoveryToken += 1
+        val permissionBlocked = !permissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
         if (next == null || !permissionGranted) {
             update(
                 ui.value.copy(
-                    status = if (!permissionGranted && Build.VERSION.SDK_INT >= 37) PERMISSION_DENIED else NO_WIFI,
+                    status = if (permissionBlocked) PERMISSION_DENIED else NO_WIFI,
                     choices = emptyList(),
                     navigation = null,
-                    permissionBlocked = !permissionGranted && Build.VERSION.SDK_INT >= 37,
+                    permissionBlocked = permissionBlocked,
                     sessionGeneration = generation,
                     network = null,
                     snapshot = next?.snapshot,
@@ -259,11 +262,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             ),
         )
         slowLoad = viewModelScope.launch {
-            delay(2_000)
+            delay(AppConfig.Browser.SLOW_LOAD_MS)
             val current = ui.value
             if (current.navigation?.token == navigation.token && current.status == navigation.openingStatus) {
                 update(current.copy(status = navigation.slowStatus))
-                noteTransport("Page not visible within 2000 ms: $url")
+                noteTransport("Page not visible within ${AppConfig.Browser.SLOW_LOAD_MS} ms: $url")
             }
         }
         refreshDiagnostics()
@@ -283,8 +286,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         resolver = backend,
         probe = NetworkEndpointProbe(current.network),
         ports = parsePreferredPorts(settings.getString(PORTS, null)),
-        stageTimeout = 6.seconds,
-        overallTimeout = 24.seconds,
+        stageTimeout = AppConfig.Discovery.STAGE_TIMEOUT_MS.milliseconds,
+        overallTimeout = AppConfig.Discovery.TOTAL_TIMEOUT_MS.milliseconds,
         isCurrent = { session?.snapshot?.generation == current.snapshot.generation },
     )
 
@@ -303,21 +306,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             appendLine("Addresses: ${snapshot?.ownAddresses?.joinToString().orEmpty().ifBlank { "unavailable" }}")
             appendLine("Gateway: ${snapshot?.gateway ?: "unavailable"}")
             appendLine(
-                "DHCP server: ${snapshot?.dhcp ?: if (sdk < 30) "unavailable before Android 11" else "unavailable"}",
+                "DHCP server: ${snapshot?.dhcp ?: if (sdk < Build.VERSION_CODES.R) "unavailable before Android 11" else "unavailable"}",
             )
             appendLine("DNS servers: ${snapshot?.dnsServers?.joinToString().orEmpty().ifBlank { "unavailable" }}")
             appendLine("Cache identity: ${snapshot?.cacheKey ?: "unavailable; this network's URL is not saved"}")
             appendLine(
                 "Local network permission: ${
                     when {
-                        sdk < 37 -> "not required on this Android version"
+                        sdk < Build.VERSION_CODES.CINNAMON_BUN -> "not required on this Android version"
                         permissionGranted -> "granted"
                         else -> "denied"
                     }
                 }",
             )
-            appendLine("Scoped service discovery: ${if (sdk >= 33) "available" else "skipped before Android 13"}")
-            appendLine("Unicast reverse DNS: ${if (sdk >= 29) "available" else "skipped before Android 10"}")
+            appendLine("Scoped service discovery: ${if (sdk >= Build.VERSION_CODES.TIRAMISU) "available" else "skipped before Android 13"}")
+            appendLine("Unicast reverse DNS: ${if (sdk >= Build.VERSION_CODES.Q) "available" else "skipped before Android 10"}")
             appendLine("Multicast DNS: ${if (snapshot?.interfaceName.isNullOrBlank()) "skipped, no interface name" else "available"}")
             appendLine("Preferred ports: ${preferredPorts()}")
             appendLine("Discovery: $discoveryDescription")

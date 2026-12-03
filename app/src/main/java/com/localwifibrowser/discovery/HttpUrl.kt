@@ -1,5 +1,7 @@
 package com.localwifibrowser.discovery
 
+import com.localwifibrowser.config.AppConfig
+import com.localwifibrowser.config.NetworkProtocol
 import com.localwifibrowser.net.isIpLiteral
 import java.net.URI
 
@@ -13,7 +15,7 @@ data class HttpUrl(
 
     fun canonical(): String {
         val hostText = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
-        val implicitPort = if (scheme == "https") 443 else 80
+        val implicitPort = if (scheme == "https") NetworkProtocol.Http.DEFAULT_TLS_PORT else NetworkProtocol.Http.DEFAULT_PORT
         val portText = if (port == implicitPort) "" else ":$port"
         val pathText = when {
             path.isBlank() -> "/"
@@ -35,9 +37,9 @@ data class HttpUrl(
             val host = uri.host?.trim()?.trimEnd('.')?.lowercase() ?: return null
             if (host.isEmpty() || host.contains(' ')) return null
             val port = when {
-                uri.port in 1..65535 -> uri.port
-                uri.port == -1 && scheme == "https" -> 443
-                uri.port == -1 -> 80
+                uri.port in NetworkProtocol.MIN_PORT..NetworkProtocol.MAX_PORT -> uri.port
+                uri.port == -1 && scheme == "https" -> NetworkProtocol.Http.DEFAULT_TLS_PORT
+                uri.port == -1 -> NetworkProtocol.Http.DEFAULT_PORT
                 else -> return null
             }
             val path = buildString {
@@ -74,15 +76,13 @@ fun parsePreferredPorts(raw: String?): List<SchemePort> {
             val scheme = parts[0].trim().lowercase()
             val port = parts[1].trim().toIntOrNull() ?: return@mapNotNull null
             if (scheme != "http" && scheme != "https") return@mapNotNull null
-            if (port !in 1..65535) return@mapNotNull null
+            if (port !in NetworkProtocol.MIN_PORT..NetworkProtocol.MAX_PORT) return@mapNotNull null
             SchemePort(scheme, port)
         }
         .distinct()
     return parsed.ifEmpty { DEFAULT_PORTS }
 }
 
-val DEFAULT_PORTS = listOf(
-    SchemePort("http", 80),
-    SchemePort("https", 443),
-    SchemePort("http", 9999),
-)
+val DEFAULT_PORTS: List<SchemePort> get() = AppConfig.Discovery.PREFERRED_PORTS
+
+internal fun defaultPortsText(): String = DEFAULT_PORTS.joinToString(", ") { "${it.scheme}:${it.port}" }

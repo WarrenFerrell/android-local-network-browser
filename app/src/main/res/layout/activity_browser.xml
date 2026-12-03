@@ -19,7 +19,7 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="8dp">
+        android:padding="@dimen/address_row_padding">
 
         <EditText
             android:id="@+id/address"
@@ -50,24 +50,24 @@
         android:id="@+id/status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="4dp"
+        android:paddingStart="@dimen/status_padding_horizontal"
+        android:paddingEnd="@dimen/status_padding_horizontal"
+        android:paddingBottom="@dimen/status_padding_bottom"
         android:textColor="@color/ink" />
 
     <Button
         android:id="@+id/grant_permission"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
+        android:layout_marginStart="@dimen/permission_button_margin_start"
         android:text="@string/grant_permission"
         android:visibility="gone" />
 
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp"
+        android:paddingStart="@dimen/choice_row_padding"
+        android:paddingEnd="@dimen/choice_row_padding"
         android:scrollbars="none">
 
         <LinearLayout
