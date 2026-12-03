@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Local Wi-Fi Browser</string>
+    <string name="address_hint">http://host.local:9999/</string>
+    <string name="go">Go</string>
+    <string name="rediscover">Rediscover</string>
+    <string name="grant_permission">Grant local network permission</string>
+    <string name="preferred_ports">Preferred ports</string>
+    <string name="preferred_ports_help">Used when a discovered name or gateway does not advertise a port. Separate scheme and port with a colon.</string>
+    <string name="save">Save</string>
+    <string name="diagnostics">Diagnostics</string>
+    <string name="settings">Port settings</string>
+    <string name="fullscreen">Fullscreen</string>
+    <string name="keep_awake">Keep screen awake</string>
+</resources>

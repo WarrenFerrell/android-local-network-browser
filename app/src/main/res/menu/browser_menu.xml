@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/action_settings"
+        android:title="@string/settings" />
+    <item
+        android:id="@+id/action_diagnostics"
+        android:title="@string/diagnostics" />
+    <item
+        android:id="@+id/action_fullscreen"
+        android:checkable="true"
+        android:title="@string/fullscreen" />
+    <item
+        android:id="@+id/action_keep_awake"
+        android:checkable="true"
+        android:title="@string/keep_awake" />
+</menu>

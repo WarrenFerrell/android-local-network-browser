@@ -1,1 +1,98 @@
-# android-local-network-browser
+# Local Wi-Fi Browser
+
+A native Android browser that finds web servers on the selected Wi-Fi network and keeps page, resource, and WebSocket traffic on that network. Cellular stays available to other apps. The app does not scan arbitrary subnets or ports, and it does not require a hardcoded SSID, hostname, or address.
+
+Application ID: `com.localwifibrowser`. Minimum SDK 26, compile and target SDK 37.
+
+## Architecture
+
+The app is one activity, `BrowserActivity`, running in the private process `:browser`. That process is bound to the selected Wi-Fi network before the WebView is created. A successful bind is not treated as proof of routing.
+
+WebView has a single proxy rule, `http://127.0.0.1:<ephemeral>`, with implicit direct rules removed. `LoopbackProxy` accepts ordinary HTTP and `CONNECT` tunnels for HTTPS and WebSockets. It resolves names on the selected network, accepts only on-link addresses plus the gateway and DHCP server, and connects with a socket bound to that Wi-Fi network. The socket is rejected unless its local address belongs to the Wi-Fi link. TLS is not terminated: the WebView still checks the certificate and hostname. If proxy control is unavailable, browsing stays blocked.
+
+`WifiMonitor` requests a connected `TRANSPORT_WIFI` network and removes the default internet and validated requirements. Each selection has a generation. When Wi-Fi is lost, its link changes, or local-network permission is revoked, the app cancels discovery, closes sockets and the proxy, discards that session's results, and releases the process binding before another session starts.
+
+## Discovery
+
+Discovery stops at the first stage that produces a validated page:
+
+1. Revalidate the last successful URL saved for this access point.
+2. Browse `_http._tcp` and `_https._tcp`.
+3. Look up verified reverse names for the gateway and DHCP server.
+4. Probe the gateway address.
+5. Probe the DHCP server address when it differs from the gateway.
+6. Ask for a manual URL.
+
+Android NSD is used from API 33 and only accepts records attributed to the selected network. Older releases skip platform NSD. Interface-scoped mDNS is used when the Wi-Fi interface name is known. Unicast PTR queries use `DnsResolver` from API 29 with cache lookup disabled. The DHCP server address is read from API 30. A missing answer is normal, and discovery continues.
+
+Reverse names must forward-resolve back to the queried address on the selected network. `.local` names are resolved with mDNS first and are preferred when several results are equivalent. The advertised scheme and port are kept. When a record has no port, the app tries the saved pairs, initially HTTP 80, HTTPS 443, and HTTP 9999. Those pairs are editable from the menu and persist across recreation.
+
+A probe sends a bounded HEAD and falls back to GET when that is not an HTTP response. An authentication challenge counts as a response. Redirects that leave the selected network reject the candidate. An in-scope redirect to the resolved address keeps the verified hostname. Results are deduplicated inside the successful stage. One result opens; several are shown as choices. Rediscover ignores the saved URL.
+
+The saved URL is stored only under a fingerprint of the network id and a real BSSID. A missing, redacted, or non-MAC BSSID disables persistence for that network. The app does not request location permission and does not use the SSID as the cache key.
+
+Each stage has a 6 second limit and the whole search has a 24 second limit. A network change invalidates in-flight results.
+
+## Permissions
+
+- `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`
+- `CHANGE_NETWORK_STATE` to bind the browser process
+- `CHANGE_WIFI_MULTICAST_STATE` for mDNS
+- `ACCESS_LOCAL_NETWORK`, a runtime permission on Android 17 (API 37)
+
+On API 37 the app requests local-network access and shows the denial on the status line with a grant action. Discovery and browsing stay stopped until it is granted. Denying it does not loop the request. WebView uses the host app's grant.
+
+Cleartext HTTP is permitted for local endpoints. HTTPS keeps the system trust anchors and normal hostname checks. Certificate errors cancel the load.
+
+## Limits
+
+- Service-worker network loads are disabled where the provider allows it.
+- Downloads and schemes other than HTTP, HTTPS, and `about` are blocked.
+- WebRTC media uses UDP and is not carried by the HTTP proxy.
+- Chunked request bodies are rejected.
+- The proxy is only a path to vetted addresses on the selected Wi-Fi network.
+- Platform discovery, unicast reverse DNS, DHCP address, and advertised hostnames are skipped on Android versions that cannot scope them. mDNS still runs when the interface is known.
+
+## Build and signing
+
+On this Windows machine the build uses the Android Studio JBR and the SDK under `%LOCALAPPDATA%\Android\Sdk`. `build.ps1` points Gradle at those, creates an `android-37` platform junction when the SDK only has `android-37.0`, and runs unit tests, lint, and the release build:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+The script keeps the release identity outside the repo, at `%USERPROFILE%\.localwifibrowser\release.keystore`. The matching passwords live only in `%USERPROFILE%\.localwifibrowser\signing.properties`, which the script copies to the gitignored `keystore.properties`. If the keystore is present but that properties file is missing, the script stops instead of minting a new identity. Do not commit the keystore or either properties file.
+
+The signed universal APK is copied to `dist\LocalWiFiBrowser.apk`. `*.apk` is gitignored, so that copy stays local. Install it with:
+
+```powershell
+adb install -r dist\LocalWiFiBrowser.apk
+```
+
+Gradle is 9.6.0, pinned by checksum. Android Gradle Plugin is 9.5.3 and supplies Kotlin. Release builds are minified with the default optimize rules.
+
+The emulator check is separate from `build.ps1`. With an API 37 emulator booted:
+
+```powershell
+.\gradlew.bat --no-daemon :app:connectedDebugAndroidTest
+```
+
+## What was verified
+
+These checks ran on this machine:
+
+- JVM tests: 28 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, `.local` ordering, gateway and DHCP fallback, configured port pairs, manual entry, cache isolation, cancellation, redirect policy, and proxy forwarding, rejection, and teardown.
+- `:app:lintDebug`.
+- API 37 emulator `Medium_Phone_API_37.0`: the `:browser` process starts, and the address bar and Rediscover control are present without a filled-in server URL. The test grants `ACCESS_LOCAL_NETWORK` before launch.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.0` (code 1), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+
+## What still needs a phone
+
+The emulator does not provide a Wi-Fi network alongside cellular, so these checks have not been run:
+
+- Offline Wi-Fi while cellular is connected, including page resources.
+- HTTP, HTTPS, WebSocket, and secure WebSocket to a server on that Wi-Fi.
+- Rejection of an invalid TLS certificate or hostname.
+- No cellular fallback when Wi-Fi is lost or replaced.
+- Several servers in one stage, then gateway, DHCP, and manual entry on real access points.
+- Reconnect or switch networks without showing stale results or replaying a POST or upload.
