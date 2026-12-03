@@ -3,6 +3,7 @@ package com.localwifibrowser.browser
 import android.app.Application
 import android.net.Network
 import android.os.Build
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.localwifibrowser.discovery.AndroidDiscoveryBackend
@@ -17,6 +18,7 @@ import com.localwifibrowser.session.WifiMonitor
 import com.localwifibrowser.session.WifiSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -28,9 +30,14 @@ data class Navigation(
     val generation: Long,
     val isReopen: Boolean = false,
     val rememberOnSuccess: Boolean = false,
+    val startedAtMs: Long = 0,
 ) {
     fun matches(raw: String, wifiGeneration: Long): Boolean =
         generation == wifiGeneration && HttpUrl.parse(raw)?.canonical() == url
+
+    val openingStatus: String get() = "Opening $url…"
+    val slowStatus: String get() = "Still loading after 2 seconds. Check Diagnostics for details."
+    fun isPending(status: String): Boolean = status == openingStatus || status == slowStatus
 }
 
 data class BrowserUiState(
@@ -54,6 +61,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private var session: WifiSession? = null
     private var discovery: Job? = null
+    private var slowLoad: Job? = null
     private var discoveryToken = 0L
     private var navigationToken = 0L
     private var focusToken = 0L
@@ -137,8 +145,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val current = ui.value
         val navigation = current.navigation ?: return
         if (navigation.token != token) return
-        val opening = current.status == openingStatus(navigation.url)
-        if (!opening && (failure == null || !current.status.startsWith("Opened "))) return
+        val pending = navigation.isPending(current.status)
+        if (!pending && (failure == null || !current.status.startsWith("Opened "))) return
+        if (pending) slowLoad?.cancel()
         if (failure == null && navigation.rememberOnSuccess) {
             val active = session?.snapshot
             val committed = HttpUrl.parse(url)
@@ -149,11 +158,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         update(current.copy(status = failure ?: "Opened $url"))
+        if (pending) {
+            val elapsed = SystemClock.elapsedRealtime() - navigation.startedAtMs
+            noteTransport("${if (failure == null) "Page visible" else "Load failed"} after ${elapsed} ms: $url")
+        }
     }
 
     private fun onSession(generation: Long, next: WifiSession?) {
         session = next
         discovery?.cancel()
+        slowLoad?.cancel()
         discoveryToken += 1
         if (next == null || !permissionGranted) {
             update(
@@ -235,18 +249,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun navigate(url: String, isReopen: Boolean = false, rememberOnSuccess: Boolean = false) {
         val generation = session?.snapshot?.generation ?: return
-        navigationToken += 1
+        val navigation = Navigation(url, ++navigationToken, generation, isReopen, rememberOnSuccess, SystemClock.elapsedRealtime())
+        slowLoad?.cancel()
         update(
             ui.value.copy(
-                status = openingStatus(url),
-                navigation = Navigation(url, navigationToken, generation, isReopen, rememberOnSuccess),
+                status = navigation.openingStatus,
+                navigation = navigation,
                 choices = ui.value.choices,
             ),
         )
+        slowLoad = viewModelScope.launch {
+            delay(2_000)
+            val current = ui.value
+            if (current.navigation?.token == navigation.token && current.status == navigation.openingStatus) {
+                update(current.copy(status = navigation.slowStatus))
+                noteTransport("Page not visible within 2000 ms: $url")
+            }
+        }
         refreshDiagnostics()
     }
-
-    private fun openingStatus(url: String) = "Opening $url…"
 
     private fun backend(current: WifiSession) = AndroidDiscoveryBackend(
         getApplication(),

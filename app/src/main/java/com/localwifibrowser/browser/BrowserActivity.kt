@@ -125,13 +125,13 @@ class BrowserActivity : ComponentActivity() {
     }
 
     private fun setupControls(awake: Boolean) {
-        findViewById<Button>(R.id.go).setOnClickListener { model.submit(address.text.toString()) }
+        findViewById<Button>(R.id.go).setOnClickListener { submitAddress() }
         findViewById<Button>(R.id.rediscover).setOnClickListener { model.rediscover() }
         grantPermission.setOnClickListener { requestLocalNetworkPermission(userInitiated = true) }
         address.setOnEditorActionListener { _, actionId, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP
             if (actionId == EditorInfo.IME_ACTION_GO || enter) {
-                model.submit(address.text.toString())
+                submitAddress()
                 true
             } else {
                 false
@@ -160,6 +160,11 @@ class BrowserActivity : ComponentActivity() {
             }
             true
         }
+    }
+
+    private fun submitAddress() {
+        model.submit(address.text.toString())
+        WindowCompat.getInsetsController(window, address).hide(WindowInsetsCompat.Type.ime())
     }
 
     private fun render(state: BrowserUiState) {
@@ -286,13 +291,15 @@ class BrowserActivity : ComponentActivity() {
     private fun loadIfReady(state: BrowserUiState) {
         val navigation = state.navigation ?: return
         if (!proxyReady || navigation.generation != routedGeneration || navigation.token == loadedToken) return
+        val view = webView ?: return
+        if (loadedToken != Long.MIN_VALUE) view.stopLoading()
         loadedToken = navigation.token
         address.setText(navigation.url)
         if (navigation.isReopen) {
             // An explicit GET can refresh an address without resubmitting a page's form.
-            webView?.loadUrl(navigation.url, mapOf("Cache-Control" to "no-cache"))
+            view.loadUrl(navigation.url, mapOf("Cache-Control" to "no-cache"))
         } else {
-            webView?.loadUrl(navigation.url)
+            view.loadUrl(navigation.url)
         }
     }
 

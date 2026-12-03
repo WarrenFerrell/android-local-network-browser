@@ -19,6 +19,8 @@ The app looks for local web pages automatically. If it doesn't find yours, tap *
 
 Tap **Go** to open an address directly without waiting for automatic discovery. The Wi-Fi proxy still checks where it connects. Tap **Go** again to refresh without resubmitting a form. The first hostname lookup and the server's reply can still take time.
 
+If a page hasn't appeared after two seconds, the app shows a slow-load message while it continues waiting. **⋮ → Diagnostics** shows DNS lookup, TCP connect, HTTP response (for cleartext HTTP), and page timing.
+
 “No server found automatically” only describes discovery. If you already know the address, enter it and tap **Go**. If the app connects but receives no HTTP reply, check that the exact same URL, including its `http://` or `https://` and port, loads on another device on that Wi-Fi.
 
 To update an existing copy, replace the APK in your phone's Downloads with the new one and tap it again. Choose **Update** if prompted; you don't need to uninstall the app.
@@ -102,14 +104,15 @@ The emulator check is separate from `build.ps1`. With an API 37 emulator booted:
 
 These checks ran on this machine:
 
-- JVM tests: 37 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, mDNS answer caching and expiry, gateway and DHCP fallback, HEAD-to-GET fallback, configured port pairs, URL parsing, same-Wi-Fi reload matching, cache isolation, cancellation, redirect policy, and proxy forwarding, empty origin responses, rejection, and teardown.
+- JVM tests cover discovery order and early exit, deduplication, advertised ports, PTR forward checks, mDNS answer caching and expiry, gateway and DHCP fallback, HEAD-to-GET fallback, configured port pairs, URL parsing, same-Wi-Fi reload matching, cache isolation, cancellation and late Android callbacks, redirect policy, and proxy forwarding, alternate-address connection, empty origin responses, rejection, and teardown.
 - `:app:lintDebug`.
 - API 37 emulator `Medium_Phone_API_37.0`: the `:browser` process starts, and the address bar and Rediscover control are present without a filled-in server URL. The test grants `ACCESS_LOCAL_NETWORK` before launch.
 - Signed update on the API 37 emulator: a local HTTP fixture reproduced `ERR_EMPTY_RESPONSE` on 1.0.0 and loaded successfully on 1.0.1. A fixture that really closes without replying shows HTTP 502 instead of reporting that the page opened.
 - Reload on the API 37 emulator: a fixture that only answered the first discovery probe loaded once on 1.0.1 and rejected the second **Go**. On 1.0.2 the second **Go** sent a fresh GET without repeating the HEAD probe and rendered the updated page.
 - Direct navigation on the API 37 emulator: 1.0.2 timed out at HEAD against a local test server that only answered GET. On 1.0.3 the same address opened and refreshed without a HEAD probe; an off-link address was still blocked with HTTP 403.
 - On the API 37 emulator, 1.0.4 found and opened a gateway fixture that ignores HEAD by falling back to GET. A manual request to a server that accepted the connection but sent no HTTP showed an explicit HTTP 504.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.4` (code 5), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- On the API 37 emulator, 1.0.5 showed the first page and refreshed it in under two seconds against a responsive LAN fixture. A fixture that waited three seconds showed the slow-load notice, then loaded when the response arrived.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.5` (code 6), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

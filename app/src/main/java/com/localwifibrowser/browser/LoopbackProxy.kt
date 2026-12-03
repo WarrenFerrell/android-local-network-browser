@@ -13,6 +13,7 @@ import java.net.URI
 import java.net.UnknownHostException
 import java.util.Collections
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class DestinationRejectedException(message: String) : IOException(message)
@@ -151,19 +152,22 @@ class LoopbackProxy(
                 relay(client, upstream)
                 relaying = true
             } else {
-                forwardResponse(client, upstream, request.target)
+                val document = header.value("Sec-Fetch-Dest") == "document" ||
+                    header.value("Accept")?.contains("text/html", ignoreCase = true) == true
+                forwardResponse(client, upstream, request.target, document)
             }
         } finally {
             if (!relaying) closeQuietly(upstream)
         }
     }
 
-    private fun forwardResponse(client: Socket, upstream: Socket, target: String) {
+    private fun forwardResponse(client: Socket, upstream: Socket, target: String, document: Boolean) {
         // HTTP request framing already marks the end of the request. A TCP FIN here
         // can make the origin discard the request before it sends its response.
         upstream.soTimeout = RESPONSE_TIMEOUT_MS
         val input = upstream.getInputStream()
         val buffer = ByteArray(8192)
+        val started = System.nanoTime()
         val count = try {
             input.read(buffer)
         } catch (_: SocketTimeoutException) {
@@ -176,6 +180,8 @@ class LoopbackProxy(
             writeStatus(client, 502, "The local server closed without responding")
             return
         }
+        val waitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+        if (document || waitMs >= 1_000) events("First HTTP response bytes after ${waitMs} ms: $target")
         try {
             val output = client.getOutputStream()
             output.write(buffer, 0, count)

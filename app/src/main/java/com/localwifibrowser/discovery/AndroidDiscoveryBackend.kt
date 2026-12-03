@@ -12,7 +12,9 @@ import com.localwifibrowser.net.canonicalIp
 import com.localwifibrowser.net.isIpLiteral
 import java.net.InetAddress
 import java.util.Collections
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
@@ -35,9 +37,7 @@ class AndroidDiscoveryBackend(
     interfaceName: String?,
 ) : AdvertisedServiceSource, ReverseNameSource, HostResolver, AutoCloseable {
     private val nsd = context.getSystemService(NsdManager::class.java)
-    private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "local-wifi-discovery").apply { isDaemon = true }
-    }
+    private val executor = newDiscoveryCallbackExecutor()
     private val mdns = InterfaceMdns(network, interfaceName) {
         context.wifiManager()?.createMulticastLock("local-wifi-browser")
     }
@@ -206,3 +206,12 @@ class AndroidDiscoveryBackend(
         const val RESOLVE_WAIT_MS = 2_000L
     }
 }
+
+internal fun newDiscoveryCallbackExecutor(): ThreadPoolExecutor = ThreadPoolExecutor(
+    1, 1, 0, TimeUnit.MILLISECONDS,
+    LinkedBlockingQueue(),
+    { runnable -> Thread(runnable, "local-wifi-discovery").apply { isDaemon = true } },
+    // Android can dispatch stop and resolution callbacks after the session closes.
+    // Throwing in execute() crashes Android's connectivity thread in this process.
+    ThreadPoolExecutor.DiscardPolicy(),
+)
