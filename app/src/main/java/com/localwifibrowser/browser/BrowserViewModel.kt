@@ -22,7 +22,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.seconds
 
-data class Navigation(val url: String, val token: Long, val generation: Long)
+data class Navigation(val url: String, val token: Long, val generation: Long, val isReopen: Boolean = false) {
+    fun matches(raw: String, wifiGeneration: Long): Boolean =
+        generation == wifiGeneration && HttpUrl.parse(raw)?.canonical() == url
+}
 
 data class BrowserUiState(
     val status: String = "Looking for Wi-Fi…",
@@ -82,6 +85,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val token = ++discoveryToken
         val expected = current.snapshot.generation
         discovery?.cancel()
+        val previous = ui.value.navigation
+        if (previous != null && previous.matches(raw, expected)) {
+            discoveryDescription = "Reopening a verified URL on the same Wi-Fi without a discovery probe."
+            navigate(previous.url, isReopen = true)
+            return
+        }
         discovery = viewModelScope.launch {
             update(ui.value.copy(status = "Checking the entered URL…", focusToken = ui.value.focusToken))
             val backend = backend(current)
@@ -96,6 +105,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun choose(url: String) {
+        if (!permissionGranted || url !in ui.value.choices) return
         val parsed = HttpUrl.parse(url) ?: return
         session?.snapshot?.cacheKey?.let { urls.write(it, parsed.canonical()) }
         navigate(parsed.canonical())
@@ -216,13 +226,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshDiagnostics()
     }
 
-    private fun navigate(url: String) {
+    private fun navigate(url: String, isReopen: Boolean = false) {
         val generation = session?.snapshot?.generation ?: return
         navigationToken += 1
         update(
             ui.value.copy(
                 status = openingStatus(url),
-                navigation = Navigation(url, navigationToken, generation),
+                navigation = Navigation(url, navigationToken, generation, isReopen),
                 choices = ui.value.choices,
             ),
         )

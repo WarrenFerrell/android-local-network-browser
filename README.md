@@ -17,6 +17,8 @@ The APK is built locally and isn't included in Git. If the file is missing, foll
 
 The app looks for local web pages automatically. If it doesn't find yours, tap **Rediscover** or enter the page's address and tap **Go**.
 
+To refresh the address shown in the bar, tap **Go** again. On the same Wi-Fi, that sends a fresh page request without rerunning the discovery probe or resubmitting a form.
+
 To update an existing copy, replace the APK in your phone's Downloads with the new one and tap it again. Choose **Update** if prompted; you don't need to uninstall the app.
 
 Application ID: `com.localwifibrowser`. Minimum SDK 26, compile and target SDK 37.
@@ -98,11 +100,12 @@ The emulator check is separate from `build.ps1`. With an API 37 emulator booted:
 
 These checks ran on this machine:
 
-- JVM tests: 30 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, `.local` ordering, gateway and DHCP fallback, configured port pairs, manual entry, cache isolation, cancellation, redirect policy, and proxy forwarding, empty origin responses, rejection, and teardown.
+- JVM tests: 33 tests, covering discovery order and early exit, deduplication, advertised ports, PTR forward checks, `.local` ordering, gateway and DHCP fallback, configured port pairs, manual entry and errors, same-Wi-Fi reload matching, cache isolation, cancellation, redirect policy, and proxy forwarding, empty origin responses, rejection, and teardown.
 - `:app:lintDebug`.
 - API 37 emulator `Medium_Phone_API_37.0`: the `:browser` process starts, and the address bar and Rediscover control are present without a filled-in server URL. The test grants `ACCESS_LOCAL_NETWORK` before launch.
 - Signed update on the API 37 emulator: a local HTTP fixture reproduced `ERR_EMPTY_RESPONSE` on 1.0.0 and loaded successfully on 1.0.1. A fixture that really closes without replying shows HTTP 502 instead of reporting that the page opened.
-- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.1` (code 2), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
+- Reload on the API 37 emulator: a fixture that only answered the first discovery probe loaded once on 1.0.1 and rejected the second **Go**. On 1.0.2 the second **Go** sent a fresh GET without repeating the HEAD probe and rendered the updated page.
+- `apksigner` verification of `dist\LocalWiFiBrowser.apk`. The package is `com.localwifibrowser`, version `1.0.2` (code 3), min SDK 26, target SDK 37. It is signed with APK Signature Scheme v2 by one RSA 2048 key. The certificate SHA-256 is `17c18dc1053a9ef7e35b3a45260ed792fc049b2497807ff055ab8a3501e69cbb`, and the private key remains at `%USERPROFILE%\.localwifibrowser\release.keystore`.
 
 ## What still needs a phone
 

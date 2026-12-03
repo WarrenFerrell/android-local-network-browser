@@ -136,13 +136,28 @@ class DiscoveryEngineTest {
     @Test
     fun manualEntryPreservesUrlAndRejectsWanDestination() = runTest {
         val harness = harness()
-        val rejected = harness.engine().validateManual("http://8.8.8.8/secret")
-        assertTrue(rejected is DiscoveryOutcome.NeedsManual)
+        val rejected = harness.engine().validateManual("http://8.8.8.8/secret") as DiscoveryOutcome.NeedsManual
+        assertTrue(rejected.reason.contains("outside this Wi-Fi"))
         assertTrue(harness.probed.isEmpty())
         harness.responses["http://192.168.1.40:9999/admin?stay=1"] = ok()
         val accepted = harness.engine().validateManual("http://192.168.1.40:9999/admin?stay=1") as DiscoveryOutcome.Results
         assertEquals("http://192.168.1.40:9999/admin?stay=1", accepted.urls.single().url.canonical())
         assertEquals("http://192.168.1.40:9999/admin?stay=1", harness.cache.values["wifi:1:aa:bb:cc:dd:ee:ff"])
+    }
+
+    @Test
+    fun manualEntryDistinguishesNameLookupFailureFromAProbeTimeout() = runTest {
+        val harness = harness()
+        val url = "http://device.local:9999/"
+        val unresolved = harness.engine().validateManual(url) as DiscoveryOutcome.NeedsManual
+        assertTrue(unresolved.reason.contains("Couldn't find device.local"))
+        assertTrue(harness.probed.isEmpty())
+
+        harness.resolutions["device.local"] = listOf("192.168.1.50")
+        harness.responses[url] = ProbeResponse(failure = ProbeFailure.TIMEOUT)
+        val timedOut = harness.engine().validateManual(url) as DiscoveryOutcome.NeedsManual
+        assertTrue(timedOut.reason.contains("did not respond in time"))
+        assertEquals(listOf(url), harness.probed)
     }
 
     @Test

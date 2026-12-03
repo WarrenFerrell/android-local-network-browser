@@ -288,7 +288,12 @@ class BrowserActivity : ComponentActivity() {
         if (!proxyReady || navigation.generation != routedGeneration || navigation.token == loadedToken) return
         loadedToken = navigation.token
         address.setText(navigation.url)
-        webView?.loadUrl(navigation.url)
+        if (navigation.isReopen) {
+            // An explicit GET can refresh an address without resubmitting a page's form.
+            webView?.loadUrl(navigation.url, mapOf("Cache-Control" to "no-cache"))
+        } else {
+            webView?.loadUrl(navigation.url)
+        }
     }
 
     private fun stopRouting(releaseBinding: Boolean) {

@@ -118,8 +118,9 @@ class DiscoveryEngine(
     suspend fun validateManual(raw: String): DiscoveryOutcome = guarded {
         val url = HttpUrl.parse(raw)
             ?: return@guarded DiscoveryOutcome.NeedsManual("Enter an HTTP or HTTPS URL on this Wi-Fi network.")
-        val verified = validate(url, DiscoveryStage.MANUAL, depth = 0)
-            ?: return@guarded DiscoveryOutcome.NeedsManual("That URL is outside this Wi-Fi network or did not return HTTP.")
+        var reason = "The local server did not return an HTTP response."
+        val verified = validate(url, DiscoveryStage.MANUAL, depth = 0) { reason = it }
+            ?: return@guarded DiscoveryOutcome.NeedsManual(reason)
         remember(verified.url)
         DiscoveryOutcome.Results(listOf(verified), DiscoveryStage.MANUAL)
     }
@@ -193,46 +194,61 @@ class DiscoveryEngine(
         return DiscoveryOutcome.Results(deduped, stage)
     }
 
-    private suspend fun validate(url: HttpUrl, stage: DiscoveryStage, depth: Int): VerifiedUrl? {
+    private suspend fun validate(
+        url: HttpUrl,
+        stage: DiscoveryStage,
+        depth: Int,
+        onRejected: (String) -> Unit = {},
+    ): VerifiedUrl? {
+        fun reject(reason: String): VerifiedUrl? {
+            onRejected(reason)
+            return null
+        }
         checkCurrent()
-        if (!isLocal(url.host)) return null
+        val addresses = resolveAddresses(url.host)
+        if (addresses.isEmpty()) return reject("Couldn't find ${url.host} on this Wi-Fi network.")
+        if (!addresses.all(snapshot::allows)) {
+            return reject("The ${if (depth == 0) "address is" else "redirect goes"} outside this Wi-Fi network.")
+        }
         val response = try {
             probe.probe(url)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            return null
+            return reject("Couldn't connect to the server on this Wi-Fi network.")
         }
         checkCurrent()
         val status = response.httpStatus
-        if (response.failure != null || status == null || status !in 100..599) return null
-        if (status in 300..399) {
-            if (depth >= 2) return null
-            val redirected = HttpUrl.resolve(url, response.location ?: return null) ?: return null
-            val preserved = preserveHostname(url, redirected)
-            if (!isLocal(preserved.host)) return null
-            return validate(preserved, stage, depth + 1)
+        if (response.failure != null || status == null || status !in 100..599) {
+            return reject(when (response.failure) {
+                ProbeFailure.TIMEOUT -> "The server did not respond in time on this Wi-Fi network."
+                ProbeFailure.TLS -> "The server's HTTPS certificate or hostname could not be verified."
+                ProbeFailure.UNREACHABLE -> "Couldn't connect to the server on this Wi-Fi network."
+                ProbeFailure.NOT_HTTP, null -> "The local server did not return an HTTP response."
+            })
         }
-        val addresses = if (url.hostIsLiteral) listOf(url.host) else resolver.resolve(url.host)
+        if (status in 300..399) {
+            if (depth >= 2) return reject("The local server redirected too many times.")
+            val redirected = response.location?.let { HttpUrl.resolve(url, it) }
+                ?: return reject("The local server returned an invalid redirect.")
+            val preserved = if (!url.hostIsLiteral && redirected.hostIsLiteral && addresses.any { sameIp(it, redirected.host) }) {
+                redirected.copy(host = url.host)
+            } else {
+                redirected
+            }
+            return validate(preserved, stage, depth + 1, onRejected)
+        }
         return VerifiedUrl(url, addresses, stage)
     }
 
-    private suspend fun preserveHostname(original: HttpUrl, redirected: HttpUrl): HttpUrl {
-        if (original.hostIsLiteral || !redirected.hostIsLiteral) return redirected
-        val resolved = runCatching { resolver.resolve(original.host) }.getOrDefault(emptyList())
-        return if (resolved.any { sameIp(it, redirected.host) }) redirected.copy(host = original.host) else redirected
-    }
-
-    private suspend fun isLocal(host: String): Boolean {
-        val addresses = try {
+    private suspend fun resolveAddresses(host: String): List<String> =
+        try {
             if (isIpLiteral(host)) listOf(host) else resolver.resolve(host)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             emptyList()
         }
-        return addresses.isNotEmpty() && addresses.all(snapshot::allows)
-    }
 
     private suspend fun ReverseNameSource.lookupAll(addresses: List<String>): List<ReverseName> =
         addresses.flatMap { address -> lookup(address) }
